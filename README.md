@@ -1,172 +1,133 @@
-# ⚜️ Lança do Juízo Celestial — Arma Lendária para Roblox
+# Olho de Animador
 
-Uma lança divina que **flutua ao lado do jogador**, obedece à **direção da câmera** e combina **combate físico** (a lança voa e golpeia sozinha) com **magia celestial** (projéteis, colunas de luz, ondas de choque e a suprema **Sentença dos Deuses**).
+Plugin para Roblox Studio / **Rustudio** que ajuda você (e uma IA) a conferir uma
+animação **quadro a quadro** e achar o que está sem impacto.
 
-Tudo é **procedural**: o modelo 3D, as runas, os círculos mágicos, os ícones da interface e todos os efeitos são criados por código. **Não é preciso enviar nenhum asset** — basta colocar os scripts no jogo.
+Tudo o que é importante aparece **em 3D no Workspace** (cópias do boneco, placas
+com número do quadro, rastro, gráfico) ou **como texto no Output**. Assim a IA, que
+só vê prints da cena 3D, também consegue analisar.
 
----
-
-## 📦 Instalação
-
-### Opção A — Rojo (recomendado)
-```bash
-rojo serve        # com o plugin do Rojo aberto no Roblox Studio, clique em "Connect"
-# ou
-rojo build -o LancaDoJuizoCelestial.rbxlx
-```
-
-### Opção B — Manual (copiar e colar no Studio)
-Crie a estrutura abaixo e cole o conteúdo de cada arquivo:
-
-| Onde no Studio | Tipo | Arquivo |
-|---|---|---|
-| `ReplicatedStorage` → Folder **CelestialSpear** | Folder | — |
-| `ReplicatedStorage.CelestialSpear` → **Config** | ModuleScript | `src/shared/CelestialSpear/Config.lua` |
-| … → **Util** | ModuleScript | `Util.lua` |
-| … → **Sigil** | ModuleScript | `Sigil.lua` |
-| … → **SpearModel** | ModuleScript | `SpearModel.lua` |
-| … → **VFX** | ModuleScript | `VFX.lua` |
-| … → **Sounds** | ModuleScript | `Sounds.lua` |
-| … → **Projectiles** | ModuleScript | `Projectiles.lua` |
-| … → **SpearRenderer** | ModuleScript | `SpearRenderer.lua` |
-| … → **SpearActions** | ModuleScript | `SpearActions.lua` |
-| … → **CombatUI** | ModuleScript | `CombatUI.lua` |
-| … → **ClientController** | ModuleScript | `ClientController.lua` |
-| `ServerScriptService` → **CelestialSpearServer** | Script | `src/server/CelestialSpearServer/init.server.lua` |
-| `ServerScriptService.CelestialSpearServer` → **Combat** | ModuleScript | `Combat.lua` |
-| … → **ServerProjectiles** | ModuleScript | `ServerProjectiles.lua` |
-| … → **Dummies** | ModuleScript | `Dummies.lua` |
-| `StarterPlayer.StarterPlayerScripts` → **CelestialSpearClient** | LocalScript | `src/client/CelestialSpearClient.client.lua` |
-
-> Os nomes precisam ser exatamente esses. A pasta `Remotes` é criada automaticamente pelo servidor.
-
-Ao iniciar o jogo, todos recebem a ferramenta **“Lança do Juízo Celestial”** na mochila e aparecem **bonecos de treino** perto do spawn (dá para desligar em `Config`).
+> A animação original **nunca** é alterada. O plugin lê uma cópia. "Salvar" cria
+> uma animação **nova**.
 
 ---
 
-## 🎮 Controles
+## Como instalar no Rustudio (celular)
 
-| Ação | Computador | Celular | Controle |
-|---|---|---|---|
-| Ataque básico (M1 → M2 → M3) | Clique esquerdo ou **T** | Botão grande | R2 |
-| 1. Corte Celestial | **Q** | Botão | X |
-| 2. Queda do Firmamento | **E** | Botão | Y |
-| 3. Ruptura Divina | **R** | Botão | B |
-| 4. Sentença dos Deuses | **F** | Botão | L2 |
-| Rajada Celestial (projétil) | **Z** | Botão menor | D-Pad ← |
-| Perfuração Sagrada (projétil) | **X** | Botão menor | D-Pad ↑ |
-| Impacto Divino (projétil) | **C** | Botão menor | D-Pad → |
+1. Baixe o arquivo **`dist/OlhoDeAnimador.rbxmx`**.
+2. Coloque o arquivo na pasta de plugins do Rustudio (ou use a opção de carregar
+   plugin do Rustudio e escolha esse arquivo).
+3. Abra o seu jogo. Na barra de plugins aparece o botão **"Olho de Animador"**.
+   Toque nele para abrir o painel.
+   - Se o Rustudio não mostrar o botão, o painel abre sozinho.
 
-- **A câmera define a direção** de todos os ataques (para cima, para baixo, para frente e para os lados). O alvo é exatamente o centro da tela, marcado por uma pequena mira.
-- **A câmera nunca ativa ataques.** No celular, tocar/arrastar na tela só gira a câmera (`Tool.ManualActivationOnly = true`); os ataques saem apenas dos botões.
-- **Não existe mira automática.**
+## Antes de usar
 
----
+- O boneco (rig R6 ou R15) precisa estar no **Workspace**.
+- A animação precisa estar salva pelo editor de animação. Ela fica em
+  `ServerStorage.RBX_ANIMSAVES.<nome do rig>`.
+  Funciona com **KeyframeSequence** e **CurveAnimation**.
 
-## ⚔️ Como cada requisito foi atendido
+## O painel, botão por botão
 
-### 1–2. Conceito e levitação
-- Modelo procedural: haste de mármore branco, anéis e filetes dourados, **cristal celestial** central com luz, gaiola dourada, asas ornamentais, **ponta dourada piramidal afiada** com brilho, pomo dourado, **4 runas flutuantes**, **aura dourada** permanente (contorno + partículas) e trilha luminosa na ponta.
-- A ferramenta tem `RequiresHandle = false`: **a lança nunca fica na mão**.
-- A lança flutua **ao lado direito**, sobe e desce suavemente, gira devagar, solta partículas e as runas circulam ao redor.
-- A suavização é feita no **espaço local do personagem** com fator independente de FPS → acompanha corrida, pulo e queda **sem tremores**, nunca fica suspensa no ar e nunca se afasta mais que `MaxLagDistance`.
-- Cada cliente anima localmente a lança de todos os jogadores (o servidor só sinaliza quem está equipado), por isso o movimento é perfeitamente fluido para todos.
+O painel rola para baixo. O botão **"-"** em cima minimiza o painel.
 
-### 3. Controle e mira
-O cliente lança um raio do centro da câmera; a direção do ataque vai do peito do personagem até esse ponto. Funciona igual no PC, celular e controle.
-
-### 4. Ataque básico (um golpe por clique)
-| Clique | Golpe | Movimento |
-|---|---|---|
-| 1º | **M1 — Estocada frontal** | a lança recua para trás do jogador e perfura na direção da câmera |
-| 2º | **M2 — Corte horizontal** | varre um arco lateral na região mirada |
-| 3º | **M3 — Ataque descendente** | sobe em arco (ascendente) e golpeia de cima para baixo no ponto indicado |
-| 4º | reinicia em M1 | |
-
-- Sem combo automático: **cada clique = um golpe**.
-- Intervalo mínimo entre golpes (`Interval`) e reinício da sequência após `ComboResetTime` sem atacar.
-- Cada golpe tem animação, trajetória, efeito e **hitbox próprios** (cápsula, arco e área).
-- O botão mostra qual golpe vem a seguir (M1/M2/M3 + 3 marcadores).
-
-### 5. Combate físico mágico
-A lança **abandona a posição de levitação e voa** em trajetórias visíveis (estocadas, perfurações, cortes laterais, ataques ascendentes e descendentes) e **sempre retorna voando** ao jogador — nada de teleporte.
-
-### 6. Projéteis Celestiais
-- **Rajada Celestial** — três orbes dourados em sequência, cada um com uma estocada rápida da lança, trilha de partículas, alta velocidade e impacto próprio.
-- **Perfuração Sagrada** — o cristal brilha, energia se concentra na ponta e sai uma agulha de luz extremamente veloz, com anéis de pressão no caminho, que **atravessa vários inimigos**.
-- **Impacto Divino** — orbe rúnico que **explode** ao tocar superfície ou inimigo: luz dourada, ondas de choque, partículas, raios e rachaduras.
-
-### 7. Habilidades principais
-1. **Corte Celestial** — preparação (lança recolhe e brilha), corte horizontal e uma **grande lâmina crescente de energia** que viaja na direção da câmera.
-2. **Queda do Firmamento** — a lança sobe acima do jogador, o cristal intensifica, um **círculo mágico** surge no local mirado e uma **coluna de luz** desce do céu e explode (dano em área).
-3. **Ruptura Divina** — a lança desce cravando no chão: círculo mágico, **onda dourada circular**, rachaduras, estilhaços, e os inimigos são **arremessados**.
-4. **Sentença dos Deuses** (suprema, exige barra cheia) — o céu **escurece levemente**, três **círculos rúnicos** giram no chão, pilares de luz surgem na borda, a lança chama um **círculo celestial no céu**, uma **lança gigantesca** se materializa e **desce**, gerando uma explosão dourada de grande escala com ondas de choque, raios e coluna de luz; depois a lança gigante se **desfaz em luz** (efeito de encerramento).
-
-### 8. Combinação físico + mágico
-Cada ação tem um curto **bloqueio** (`Lock`) apenas enquanto a lança está ocupada; recargas são independentes. Os efeitos de mundo continuam mesmo se você encadear outro golpe, então combos como *estocada → projétil*, *corte → magia*, *perfuração → explosão* e *descendente → onda de choque* fluem naturalmente.
-
-### 9. Autoridade Celestial (somente visual)
-| Habilidades seguidas | Visual |
+| Parte | O que faz |
 |---|---|
-| 1 | brilho dourado normal |
-| 2 | runas começam a girar ao redor da lança |
-| 3 | pequenos raios na haste |
-| 4 | ponta extremamente brilhante |
+| **Rig / Animação** | Toque para trocar de boneco ou de animação. "Usar seleção" usa o que você selecionou no Explorer. |
+| **1. Mostrar quadros** | Cria cópias do boneco em fileiras, uma por quadro, com o número e o tempo em cima. **Amarelo = keyframe**, **cinza = quadro do meio**. Escolha "De", "Até" e "A cada". No máximo 24 cópias por vez. |
+| **2. Player** | `<<` quadro anterior, Play/Pause, `>>` próximo quadro, e as velocidades 1x, 0.5x, 0.25x e 0.1x. O boneco do player fica ao lado do rig, com uma placa mostrando o quadro. |
+| **3. Curvas** | Muda como o movimento acelera entre dois keyframes (igual ao CapCut). Escolha o trecho e o membro (ou "Corpo todo"). Arraste os pontos **1** e **2** ou use uma pronta: Suave, Entrada, Saída, Estalo, Segura e estala, Passa do ponto e volta, Linear. **Aplicar** mostra o resultado no player. **Salvar cópia 60 fps** grava uma animação nova (um keyframe por quadro, funciona em qualquer lugar). |
+| **4. Rastro** | Linha 3D do caminho das mãos, pés e cabeça, com um ponto por quadro. **Pontos longe = rápido. Pontos perto = lento.** O ponto vermelho é o impacto. |
+| **5. Fantasma** | Mostra os quadros anteriores (**azul**) e os próximos (**laranja**) transparentes no boneco do player. |
+| **6. Gráfico de velocidade** | Placa 3D com a velocidade de cada membro em cada quadro e uma linha vermelha no **quadro de impacto**. "Impacto = quadro atual" marca o impacto na mão. |
+| **7. Comparar** | Coloca outra animação (B) lado a lado, alinhada pelo quadro de impacto. A tabela sai no Output. |
+| **8. Relatório** | Escreve no Output: tempo de preparação, golpe e volta, velocidade máxima de cada membro, quadros parados e **avisos**. |
+| **LIMPAR TUDO** | Apaga tudo que o plugin criou no Workspace (pasta `Workspace.OlhoDeAnimador`). |
 
-Volta ao normal após `Authority.ResetTime` segundos sem usar habilidades. **Não altera o dano.**
+### Avisos do relatório
 
-### 10. Essência Divina
-- Ataques básicos **não consomem**; habilidades consomem (`Cost`).
-- Acertos consecutivos recuperam energia (com bônus de sequência).
-- Regeneração lenta quando o jogador para de atacar.
-- A **Sentença dos Deuses exige a barra completamente cheia** e consome tudo.
-- Tudo é validado no servidor (anti-exploit).
+- **Velocidade quase constante**: o golpe não acelera, parece robótico.
+- **Falta de preparação**: o membro não recua antes de golpear.
+- **Falta de pausa no impacto**: a pose do impacto não fica parada 2 ou mais quadros.
+- **Todos os membros param no mesmo quadro**: falta "sobreposição".
+- **Pé escorregando no chão**: o pé está no chão, mas desliza.
+- **Membro atravessando o torso**.
 
-### 11. Interface
-- Botão de ataque básico + 4 botões principais + 3 de projéteis, cada um com **ícone vetorial próprio**, **recarga** (preenchimento + contagem), **estado de disponibilidade** (escurece e mostra o custo em vermelho se faltar energia; “BARRA CHEIA” na suprema) e **feedback ao pressionar** (encolhe, pisca; pisca vermelho se recusado).
-- Barra de **Essência Divina** com brilho quando cheia e marcadores da **Autoridade Celestial**.
-- **Computador:** barra inferior com as teclas indicadas. **Celular:** arco de botões acima do botão de pulo, barra fina no topo, escala automática conforme o tamanho da tela.
+### Onde cada coisa aparece (olhando o rig de frente)
 
-### 12. Animações e efeitos
-Levitação, repouso, equipar (feixe de luz + materialização), desequipar (dissolução em luz), M1/M2/M3, movimentação ofensiva, preparação de habilidades, projéteis, explosões e suprema. Paleta branco/dourado/amarelo luminoso. **Sem zoom e sem tremor de câmera** — os ataques ficam visíveis do início ao fim.
+- Quadros: à sua **direita** (Q0 perto do rig, lendo da esquerda para a direita;
+  as fileiras sobem para trás como uma arquibancada).
+- Player, fantasma e rastro: à sua **esquerda**.
+- Comparação (B): mais à esquerda. Quadro da curva: na ponta esquerda.
+- Gráfico e relatório: no alto, atrás do player.
 
-### 13. Sons
-Todos os momentos têm um espaço de som em `Config.Sounds` (equipar, desequipar, movimento, M1/M2/M3, projéteis, impactos, preparação, explosões, Sentença…). Já vêm preenchidos com sons nativos do Roblox (`rbxasset://sounds/...`) como substitutos; troque pelo seu `rbxassetid://` ou deixe `""` para silenciar. Há também um espaço para um zumbido contínuo da lança (`Hum`).
+### Como o quadro de impacto é escolhido
+
+1. Se você marcou na mão ("Impacto = quadro atual").
+2. Se existir um keyframe ou marcador com nome "Impacto", "Hit", "Acerto", "Golpe" ou "Contato".
+3. Senão, automático: logo depois do pico de velocidade da mão ou do pé mais rápido,
+   o primeiro quadro em que a velocidade cai bastante.
 
 ---
 
-## 🛠️ Ajustes (`Config.lua`)
-- Dano, alcance, raio, velocidade, recarga, custo e bloqueio de cada golpe/habilidade
-- Teclas de PC e controle
-- PvP, checagem de time, mira central, números de dano, girar o personagem para a mira
-- Posição/velocidade da levitação
-- Regras da Essência Divina e da Autoridade Celestial
-- Bonecos de treino e entrega automática da ferramenta
+## Para a IA (por código)
+
+O plugin copia os módulos para `ServerStorage.OlhoDeAnimador` (sozinho, quando o
+jogo tem `RBX_ANIMSAVES`, ou pelo botão "Módulos p/ IA").
+
+```lua
+local Olho = require(game.ServerStorage.OlhoDeAnimador.Api)
+Olho.ajuda()                         -- lista tudo no Output
+Olho.listar()                        -- rigs e animações
+Olho.selecionar("Rig", "Soco")       -- rig e animação (nome ou parte do nome)
+Olho.mostrarQuadros(0, 30, 2)        -- 1
+Olho.irPara(12) ; Olho.proximo()     -- 2 (também play, pause, anterior, velocidade(0.25))
+Olho.trechos()                       -- 3: lista K1-K2, K2-K3...
+Olho.curva(2, "*", "estalo")         -- 3: trecho 2, corpo todo, curva pronta
+Olho.curva(2, "Right Arm", {0.1, 0.9, 0.2, 1})
+Olho.salvar()                        -- 3: grava cópia nova a 60 fps
+Olho.rastro()                        -- 4
+Olho.fantasma(2, 2, 2)               -- 5
+Olho.grafico()                       -- 6
+Olho.marcarImpacto(18)               -- 6 (nil = automático)
+Olho.comparar("Soco2")               -- 7
+Olho.relatorio()                     -- 8 (devolve o texto e uma tabela)
+Olho.limpar()
+```
+
+Cada função também existe no seu próprio módulo (`Quadros`, `Player`, `Curvas`,
+`Rastro`, `Fantasma`, `Velocidade`, `Comparar`, `Relatorio`), acessível por
+`Olho.Quadros`, `Olho.Player` etc.
+
+Dica para os prints: o comando `set_camera` com `yaw = 180` olha para +Z. Com o rig
+virado para -Z (o normal), isso mostra o rig de frente.
 
 ---
 
-## 🧱 Arquitetura
+## Arquivos
 
 ```
-src/
-├─ shared/CelestialSpear/        (ReplicatedStorage.CelestialSpear)
-│  ├─ Config.lua                 todos os valores ajustáveis
-│  ├─ Util.lua                   matemática compartilhada (mesmas posições no cliente e servidor)
-│  ├─ Sigil.lua                  desenho vetorial (runas, círculos mágicos, ícones)
-│  ├─ SpearModel.lua             construção procedural da lança
-│  ├─ SpearRenderer.lua          levitação, retorno, Autoridade Celestial, equipar/desequipar
-│  ├─ SpearActions.lua           coreografia de M1/M2/M3, habilidades e projéteis
-│  ├─ Projectiles.lua            visual dos projéteis
-│  ├─ VFX.lua                    partículas, anéis, colunas, raios, explosões
-│  ├─ Sounds.lua                 reprodução de sons
-│  ├─ CombatUI.lua               interface PC/celular
-│  └─ ClientController.lua       entrada, mira pela câmera, predição local
-├─ server/CelestialSpearServer/  (ServerScriptService)
-│  ├─ init.server.lua            validação, energia, recargas, Autoridade, ferramenta
-│  ├─ Combat.lua                 hitboxes, dano, empurrão
-│  ├─ ServerProjectiles.lua      projéteis e lâmina de energia (autoritativos)
-│  └─ Dummies.lua                bonecos de treino
-└─ client/CelestialSpearClient.client.lua  (StarterPlayerScripts)
+plugin/
+  init.server.lua      script principal (botão, painel, instala os módulos)
+  Interface.lua        o painel com os botões
+  Modulos/
+    Api.lua            tudo em um lugar só (para a IA)
+    Config.lua         números e cores que você pode mudar
+    Util.lua           contas (Bezier, suavização, estatística)
+    Leitor.lua         lê KeyframeSequence e CurveAnimation (numa cópia)
+    Esqueleto.lua      juntas do rig e cópias paradas do boneco
+    Cena3D.lua         placas, pontos, linhas e gráfico em 3D
+    Quadros.lua        1. mostrar quadros
+    Player.lua         2. player
+    Curvas.lua         3. curvas e salvar em 60 fps
+    Rastro.lua         4. rastro
+    Fantasma.lua       5. fantasma
+    Velocidade.lua     6. velocidade e quadro de impacto
+    Comparar.lua       7. comparar
+    Relatorio.lua      8. relatório
+ferramentas/gerar_rbxmx.py   gera dist/OlhoDeAnimador.rbxmx
+default.project.json         para quem usa Rojo (rojo build -o OlhoDeAnimador.rbxmx)
 ```
 
-**Fluxo de um ataque:** o cliente calcula a direção pela câmera → anima a lança imediatamente → envia o comando → o servidor valida (equipado, vivo, recarga, bloqueio, energia, alcance) → aplica dano no tempo exato do golpe → avisa os outros clientes, que reproduzem a mesma animação → confirma acertos (faíscas para todos, número de dano para quem acertou).
+Sem `loadstring`, sem baixar nada da internet, sem código escondido.

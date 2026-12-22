@@ -1,0 +1,4099 @@
+<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4"><External>null</External><External>nil</External><Item class="Script" referent="RBX00000011"><Properties><string name="Name">OlhoDeAnimador</string><ProtectedString name="Source"><![CDATA[--[[
+	OLHO DE ANIMADOR — plugin para conferir animações quadro a quadro.
+
+	Este é o script principal do plugin. Ele:
+	  • cria o botão "Olho de Animador" na barra de plugins;
+	  • abre/fecha o painel;
+	  • copia a pasta Modulos para ServerStorage.OlhoDeAnimador, para a IA
+	    poder chamar tudo por código:
+	        local Olho = require(game.ServerStorage.OlhoDeAnimador.Api)
+
+	Sem loadstring, sem internet, sem código escondido.
+]]
+
+local ServerStorage = game:GetService("ServerStorage")
+
+local Modulos = script:WaitForChild("Modulos")
+local Config = require(Modulos.Config)
+local Api = require(Modulos.Api)
+local Interface = require(script:WaitForChild("Interface"))
+
+-- Copia os módulos para ServerStorage (a IA usa esta cópia)
+local function instalarModulos()
+	local velho = ServerStorage:FindFirstChild(Config.PastaModulos)
+	if velho then
+		velho:Destroy()
+	end
+	local copia = Modulos:Clone()
+	copia.Name = Config.PastaModulos
+	copia:SetAttribute("Versao", Config.Versao)
+	copia:SetAttribute("Uso", "local Olho = require(game.ServerStorage.OlhoDeAnimador.Api); Olho.ajuda()")
+	copia.Parent = ServerStorage
+	print("[Olho de Animador] Módulos instalados em ServerStorage." .. Config.PastaModulos .. " (versão " .. Config.Versao .. ")")
+	return copia
+end
+
+-- Instala sozinho quando o jogo tem animações salvas, ou atualiza uma versão antiga
+local function instalarSePreciso()
+	local atual = ServerStorage:FindFirstChild(Config.PastaModulos)
+	if atual then
+		if atual:GetAttribute("Versao") ~= Config.Versao then
+			instalarModulos()
+		end
+	elseif ServerStorage:FindFirstChild("RBX_ANIMSAVES") then
+		instalarModulos()
+	end
+end
+
+local painel = Interface.criar(plugin, Api, { instalar = instalarModulos })
+
+-- Botão na barra de plugins (cada passo protegido: se algo não existir no
+-- Rustudio, o painel abre sozinho em vez de dar erro)
+local okBarra, botao = pcall(function()
+	local barra = plugin:CreateToolbar("Olho de Animador")
+	return barra:CreateButton("OlhoDeAnimador", "Abrir/fechar o painel do Olho de Animador", "", "Olho de Animador")
+end)
+
+if okBarra and botao then
+	pcall(function()
+		botao.ClickableWhenViewportHidden = true
+	end)
+	botao.Click:Connect(function()
+		local aberto = painel.alternar()
+		pcall(function()
+			botao:SetActive(aberto)
+		end)
+		if aberto then
+			pcall(instalarSePreciso)
+		end
+	end)
+else
+	warn("[Olho de Animador] Não consegui criar o botão na barra de plugins; abrindo o painel direto.")
+	painel.alternar()
+end
+
+pcall(instalarSePreciso)
+
+pcall(function()
+	plugin.Unloading:Connect(function()
+		-- para o player e os fantasmas (o que já está no Workspace continua até "Limpar")
+		pcall(Api.pararTudo)
+		pcall(painel.destruir)
+	end)
+end)
+
+print("[Olho de Animador] Plugin carregado. Toque no botão \"Olho de Animador\" na barra de plugins.")
+]]></ProtectedString></Properties><Item class="ModuleScript" referent="RBX0000000F"><Properties><string name="Name">Interface</string><ProtectedString name="Source"><![CDATA[--[[
+	Olho de Animador — Painel (interface na tela)
+
+	Botões grandes (bons para o dedo), painel que dá para minimizar e tudo
+	dentro de uma lista que rola. Cada botão só chama a Api (os mesmos
+	comandos que a IA usa por código).
+]]
+
+local Interface = {}
+
+local ALTURA = 46
+local TEXTO = 17
+local ESPACO = 6
+
+local CORES = {
+	fundo = Color3.fromRGB(28, 28, 34),
+	secao = Color3.fromRGB(255, 205, 0),
+	botao = Color3.fromRGB(58, 60, 72),
+	botaoAtivo = Color3.fromRGB(40, 120, 220),
+	verde = Color3.fromRGB(40, 150, 80),
+	vermelho = Color3.fromRGB(190, 40, 40),
+	texto = Color3.fromRGB(245, 245, 245),
+	textoFraco = Color3.fromRGB(180, 180, 190),
+	caixa = Color3.fromRGB(18, 18, 22),
+}
+
+local function canto(obj, raio)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, raio or 8)
+	c.Parent = obj
+end
+
+function Interface.criar(plugin, Api, opcoes)
+	opcoes = opcoes or {}
+	local Config = Api.Config
+	local Leitor = Api.Leitor
+	local Player = Api.Player
+	local Curvas = Api.Curvas
+	local Cena3D = Api.Cena3D
+	local Util = Api.Util
+
+	-----------------------------------------------------------------------
+	-- Janela
+	-----------------------------------------------------------------------
+	local janela
+	local ok = pcall(function()
+		local info = DockWidgetPluginGuiInfo.new(Enum.InitialDockState.Float, false, false, 340, 620, 260, 120)
+		janela = plugin:CreateDockWidgetPluginGui("OlhoDeAnimadorPainel", info)
+		janela.Title = "Olho de Animador"
+		janela.Name = "OlhoDeAnimadorPainel"
+		pcall(function()
+			janela.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+		end)
+	end)
+	local usandoTela = false
+	if not ok or not janela then
+		-- plano B: painel em ScreenGui (se a janela de plugin não existir)
+		usandoTela = true
+		janela = Instance.new("ScreenGui")
+		janela.Name = "OlhoDeAnimadorPainel"
+		janela.ResetOnSpawn = false
+		janela.Enabled = false
+		local alvo = game:GetService("CoreGui")
+		janela.Parent = alvo
+	end
+
+	local raiz = Instance.new("Frame")
+	raiz.Name = "Raiz"
+	raiz.BackgroundColor3 = CORES.fundo
+	raiz.BorderSizePixel = 0
+	if usandoTela then
+		raiz.Size = UDim2.new(0, 340, 0.9, 0)
+		raiz.Position = UDim2.new(1, -350, 0.05, 0)
+	else
+		raiz.Size = UDim2.fromScale(1, 1)
+	end
+	raiz.Parent = janela
+
+	-- cabeçalho com minimizar
+	local cabecalho = Instance.new("Frame")
+	cabecalho.Name = "Cabecalho"
+	cabecalho.Size = UDim2.new(1, 0, 0, ALTURA)
+	cabecalho.BackgroundColor3 = Color3.fromRGB(45, 35, 10)
+	cabecalho.BorderSizePixel = 0
+	cabecalho.Parent = raiz
+
+	local titulo = Instance.new("TextLabel")
+	titulo.BackgroundTransparency = 1
+	titulo.Size = UDim2.new(1, -ALTURA - 8, 1, 0)
+	titulo.Position = UDim2.fromOffset(10, 0)
+	titulo.Font = Enum.Font.GothamBold
+	titulo.TextSize = 19
+	titulo.TextColor3 = CORES.secao
+	titulo.TextXAlignment = Enum.TextXAlignment.Left
+	titulo.Text = "Olho de Animador " .. Config.Versao
+	titulo.Parent = cabecalho
+
+	local minimizar = Instance.new("TextButton")
+	minimizar.Name = "Minimizar"
+	minimizar.Size = UDim2.fromOffset(ALTURA - 6, ALTURA - 6)
+	minimizar.Position = UDim2.new(1, -ALTURA + 3, 0, 3)
+	minimizar.BackgroundColor3 = CORES.botao
+	minimizar.Font = Enum.Font.GothamBold
+	minimizar.TextSize = 24
+	minimizar.TextColor3 = CORES.texto
+	minimizar.Text = "-"
+	minimizar.AutoButtonColor = true
+	minimizar.Parent = cabecalho
+	canto(minimizar)
+
+	local rolagem = Instance.new("ScrollingFrame")
+	rolagem.Name = "Conteudo"
+	rolagem.Position = UDim2.fromOffset(0, ALTURA)
+	rolagem.Size = UDim2.new(1, 0, 1, -ALTURA)
+	rolagem.BackgroundTransparency = 1
+	rolagem.BorderSizePixel = 0
+	rolagem.ScrollBarThickness = 10
+	rolagem.CanvasSize = UDim2.new()
+	rolagem.ScrollingDirection = Enum.ScrollingDirection.Y
+	rolagem.Parent = raiz
+
+	local lista = Instance.new("UIListLayout")
+	lista.Padding = UDim.new(0, ESPACO)
+	lista.SortOrder = Enum.SortOrder.LayoutOrder
+	lista.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	lista.Parent = rolagem
+	local margem = Instance.new("UIPadding")
+	margem.PaddingLeft = UDim.new(0, 8)
+	margem.PaddingRight = UDim.new(0, 16)
+	margem.PaddingTop = UDim.new(0, 8)
+	margem.PaddingBottom = UDim.new(0, 24)
+	margem.Parent = rolagem
+	local function ajustarCanvas()
+		rolagem.CanvasSize = UDim2.fromOffset(0, lista.AbsoluteContentSize.Y + 40)
+	end
+	lista:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(ajustarCanvas)
+
+	local minimizado = false
+	minimizar.MouseButton1Click:Connect(function()
+		minimizado = not minimizado
+		rolagem.Visible = not minimizado
+		minimizar.Text = minimizado and "+" or "-"
+		if usandoTela then
+			raiz.Size = minimizado and UDim2.new(0, 340, 0, ALTURA) or UDim2.new(0, 340, 0.9, 0)
+		else
+			raiz.BackgroundTransparency = minimizado and 1 or 0
+		end
+	end)
+
+	-----------------------------------------------------------------------
+	-- Peças da interface
+	-----------------------------------------------------------------------
+	local ordem = 0
+	local function proximaOrdem()
+		ordem = ordem + 1
+		return ordem
+	end
+
+	local status -- definido no fim
+
+	local function mostrarStatus(texto, erro)
+		if status then
+			status.Text = texto
+			status.TextColor3 = erro and Color3.fromRGB(255, 120, 120) or CORES.textoFraco
+		end
+	end
+
+	-- roda uma ação com proteção (um erro não quebra o painel)
+	local function acao(nome, fn)
+		return function(...)
+			local args = { ... }
+			local certo, erro = pcall(function()
+				fn(unpack(args))
+			end)
+			if certo then
+				mostrarStatus("OK: " .. nome)
+			else
+				local msg = tostring(erro):gsub("^.-:%d+: ", "")
+				mostrarStatus("Erro em " .. nome .. ": " .. msg, true)
+				warn("[Olho de Animador] " .. nome .. ": " .. tostring(erro))
+			end
+		end
+	end
+
+	local function secao(texto)
+		local l = Instance.new("TextLabel")
+		l.LayoutOrder = proximaOrdem()
+		l.Size = UDim2.new(1, 0, 0, 30)
+		l.BackgroundTransparency = 1
+		l.Font = Enum.Font.GothamBold
+		l.TextSize = 18
+		l.TextColor3 = CORES.secao
+		l.TextXAlignment = Enum.TextXAlignment.Left
+		l.Text = texto
+		l.Parent = rolagem
+		return l
+	end
+
+	local function rotulo(texto, altura)
+		local l = Instance.new("TextLabel")
+		l.LayoutOrder = proximaOrdem()
+		l.Size = UDim2.new(1, 0, 0, altura or 22)
+		l.BackgroundTransparency = 1
+		l.Font = Enum.Font.Gotham
+		l.TextSize = 15
+		l.TextColor3 = CORES.textoFraco
+		l.TextXAlignment = Enum.TextXAlignment.Left
+		l.TextYAlignment = Enum.TextYAlignment.Top
+		l.TextWrapped = true
+		l.Text = texto
+		l.Parent = rolagem
+		return l
+	end
+
+	-- uma linha com n itens do mesmo tamanho
+	local function linha(altura)
+		local f = Instance.new("Frame")
+		f.LayoutOrder = proximaOrdem()
+		f.Size = UDim2.new(1, 0, 0, altura or ALTURA)
+		f.BackgroundTransparency = 1
+		f.Parent = rolagem
+		local l = Instance.new("UIListLayout")
+		l.FillDirection = Enum.FillDirection.Horizontal
+		l.Padding = UDim.new(0, ESPACO)
+		l.SortOrder = Enum.SortOrder.LayoutOrder
+		l.Parent = f
+		return f
+	end
+
+	local function largura(n, i)
+		-- divide a linha em n partes iguais
+		return UDim2.new(1 / n, -ESPACO * (n - 1) / n, 1, 0), i
+	end
+
+	local function botao(pai, n, i, texto, cor, fn)
+		local b = Instance.new("TextButton")
+		b.Size = largura(n)
+		b.LayoutOrder = i
+		b.BackgroundColor3 = cor or CORES.botao
+		b.Font = Enum.Font.GothamBold
+		b.TextSize = TEXTO
+		b.TextColor3 = CORES.texto
+		b.TextWrapped = true
+		b.Text = texto
+		b.AutoButtonColor = true
+		b.Parent = pai
+		canto(b)
+		if fn then
+			b.MouseButton1Click:Connect(fn)
+		end
+		return b
+	end
+
+	local function campo(pai, n, i, nome, valor)
+		local f = Instance.new("Frame")
+		f.Size = largura(n)
+		f.LayoutOrder = i
+		f.BackgroundTransparency = 1
+		f.Parent = pai
+		local l = Instance.new("TextLabel")
+		l.BackgroundTransparency = 1
+		l.Size = UDim2.new(1, 0, 0, 16)
+		l.Font = Enum.Font.Gotham
+		l.TextSize = 13
+		l.TextColor3 = CORES.textoFraco
+		l.Text = nome
+		l.Parent = f
+		local caixa = Instance.new("TextBox")
+		caixa.Size = UDim2.new(1, 0, 1, -18)
+		caixa.Position = UDim2.fromOffset(0, 18)
+		caixa.BackgroundColor3 = CORES.caixa
+		caixa.Font = Enum.Font.GothamBold
+		caixa.TextSize = TEXTO
+		caixa.TextColor3 = CORES.texto
+		caixa.ClearTextOnFocus = false
+		caixa.Text = tostring(valor or "")
+		caixa.Parent = f
+		canto(caixa, 6)
+		return caixa
+	end
+
+	local function numero(caixa, padrao)
+		local v = tonumber((caixa.Text:gsub(",", ".")))
+		if v == nil then
+			return padrao
+		end
+		return v
+	end
+
+	-----------------------------------------------------------------------
+	-- Estado do painel
+	-----------------------------------------------------------------------
+	local rigs, rigIndice = {}, 1
+	local anims, animIndice = {}, 1
+	local trechoIndice = 1
+	local membros, membroIndice = { "*" }, 1
+	local pontos = { 0.42, 0, 0.58, 1 }
+	local animBIndice = 1
+
+	local botaoRig, botaoAnim, info, botaoTrecho, botaoMembro, botaoB, rotuloQuadro, botaoPlay
+	local redesenharEditor, atualizarCaixasCurva
+	local botoesVelocidade = {}
+
+	local function nomeMembro(m)
+		return m == "*" and "Corpo todo" or m
+	end
+
+	local function atualizarTrechoMembro()
+		local ctx = Api.ctx
+		if not ctx then
+			botaoTrecho.Text = "Trecho: -"
+			botaoMembro.Text = "Membro: Corpo todo"
+			return
+		end
+		local trechos = Curvas.trechos(ctx.clip)
+		if #trechos == 0 then
+			botaoTrecho.Text = "Trecho: (precisa de 2 keyframes)"
+		else
+			trechoIndice = Util.clamp(trechoIndice, 1, #trechos)
+			local t = trechos[trechoIndice]
+			botaoTrecho.Text = string.format("Trecho %d: K%d-K%d (Q%d a Q%d)", trechoIndice, trechoIndice, trechoIndice + 1, Util.quadro(t.t0), Util.quadro(t.t1))
+		end
+		membros = { "*" }
+		for _, p in ipairs(Curvas.partes(ctx.clip)) do
+			table.insert(membros, p)
+		end
+		membroIndice = Util.clamp(membroIndice, 1, #membros)
+		botaoMembro.Text = "Membro: " .. nomeMembro(membros[membroIndice])
+	end
+
+	local function atualizarInfo()
+		local ctx = Api.ctx
+		if ctx then
+			info.Text = string.format(
+				"%s | %s | %.2fs | %d quadros | %d keyframes",
+				ctx.esq.tipo,
+				ctx.clip.tipo == "CurveAnimation" and "Curve" or "Keyframes",
+				ctx.clip.duracao,
+				Leitor.totalQuadros(ctx.clip, ctx.fps),
+				#ctx.clip.chaves
+			)
+		else
+			info.Text = "Nenhuma animação escolhida. Ponha o rig no Workspace e salve a animação no editor (fica em ServerStorage.RBX_ANIMSAVES)."
+		end
+		atualizarTrechoMembro()
+	end
+
+	local function selecionarAtual()
+		local rig = rigs[rigIndice]
+		local anim = anims[animIndice]
+		if rig and anim then
+			Api.selecionar(rig, anim)
+		else
+			Api.ctx = nil
+		end
+		atualizarInfo()
+	end
+
+	local function recarregarAnims()
+		local rig = rigs[rigIndice]
+		anims = rig and Leitor.listarAnimacoes(rig) or {}
+		animIndice = math.min(animIndice, math.max(1, #anims))
+		botaoRig.Text = "Rig: " .. (rig and rig.Name or "(nenhum)")
+		botaoAnim.Text = "Animação: " .. (anims[animIndice] and anims[animIndice].Name or "(nenhuma)")
+		animBIndice = math.min(animBIndice, math.max(1, #anims))
+		if botaoB then
+			botaoB.Text = "B: " .. (anims[animBIndice] and anims[animBIndice].Name or "(nenhuma)")
+		end
+	end
+
+	local function recarregarRigs()
+		rigs = Leitor.listarRigs()
+		rigIndice = math.min(rigIndice, math.max(1, #rigs))
+		recarregarAnims()
+	end
+
+	-----------------------------------------------------------------------
+	-- Animação
+	-----------------------------------------------------------------------
+	secao("Animação")
+	local l1 = linha()
+	botaoRig = botao(l1, 1, 1, "Rig: -", nil, acao("trocar rig", function()
+		if #rigs == 0 then
+			recarregarRigs()
+		end
+		if #rigs > 0 then
+			rigIndice = rigIndice % #rigs + 1
+		end
+		animIndice = 1
+		recarregarAnims()
+		selecionarAtual()
+	end))
+	local l2 = linha()
+	botaoAnim = botao(l2, 1, 1, "Animação: -", nil, acao("trocar animação", function()
+		if #anims > 0 then
+			animIndice = animIndice % #anims + 1
+		end
+		recarregarAnims()
+		selecionarAtual()
+	end))
+	local l3 = linha()
+	botao(l3, 2, 1, "Usar seleção", nil, acao("usar seleção", function()
+		local sel = game:GetService("Selection"):Get()[1]
+		assert(sel, "selecione um rig ou uma animação no Explorer")
+		recarregarRigs()
+		if Leitor.ehAnimacao(sel) then
+			-- animação selecionada: acha o rig pelo nome da pasta
+			local pasta = sel.Parent
+			while pasta and pasta.Parent and pasta.Parent.Name ~= "RBX_ANIMSAVES" do
+				pasta = pasta.Parent
+			end
+			for i, r in ipairs(rigs) do
+				if pasta and r.Name == pasta.Name then
+					rigIndice = i
+				end
+			end
+			recarregarAnims()
+			for i, a in ipairs(anims) do
+				if a == sel then
+					animIndice = i
+				end
+			end
+		else
+			local modelo = sel:IsA("Model") and sel or sel:FindFirstAncestorOfClass("Model")
+			for i, r in ipairs(rigs) do
+				if r == modelo then
+					rigIndice = i
+				end
+			end
+			animIndice = 1
+		end
+		recarregarAnims()
+		selecionarAtual()
+	end))
+	botao(l3, 2, 2, "Atualizar listas", nil, acao("atualizar", function()
+		recarregarRigs()
+		selecionarAtual()
+	end))
+	info = rotulo("", 40)
+
+	-----------------------------------------------------------------------
+	-- 1. Quadros
+	-----------------------------------------------------------------------
+	secao("1. Mostrar quadros (máx. 24)")
+	local lq = linha(ALTURA + 18)
+	local caixaDe = campo(lq, 3, 1, "De (quadro)", 0)
+	local caixaAte = campo(lq, 3, 2, "Até (quadro)", "")
+	local caixaPasso = campo(lq, 3, 3, "A cada", 2)
+	local lq2 = linha()
+	botao(lq2, 2, 1, "Mostrar quadros", CORES.verde, acao("mostrar quadros", function()
+		local ctx = Api.ctx
+		assert(ctx, "escolha uma animação primeiro")
+		local total = Leitor.totalQuadros(ctx.clip, ctx.fps)
+		Api.mostrarQuadros(numero(caixaDe, 0), numero(caixaAte, total), numero(caixaPasso, 2))
+	end))
+	botao(lq2, 2, 2, "Apagar quadros", nil, acao("apagar quadros", function()
+		Api.Quadros.apagar()
+	end))
+	rotulo("Amarelo = keyframe. Cinza = quadro do meio. Olhando o rig de frente, ficam à sua direita.", 36)
+
+	-----------------------------------------------------------------------
+	-- 2. Player
+	-----------------------------------------------------------------------
+	secao("2. Player")
+	local lp = linha()
+	botao(lp, 3, 1, "<<", nil, acao("quadro anterior", function()
+		Api.anterior()
+	end))
+	botaoPlay = botao(lp, 3, 2, "Play", CORES.verde, acao("play/pause", function()
+		Api.alternar()
+		botaoPlay.Text = Player.tocando() and "Pause" or "Play"
+	end))
+	botao(lp, 3, 3, ">>", nil, acao("próximo quadro", function()
+		Api.proximo()
+		botaoPlay.Text = "Play"
+	end))
+	local lv = linha()
+	for i, v in ipairs(Player.VELOCIDADES) do
+		botoesVelocidade[i] = botao(lv, 4, i, tostring(v) .. "x", i == 1 and CORES.botaoAtivo or nil, acao("velocidade", function()
+			Api.velocidade(v)
+			for j, b in ipairs(botoesVelocidade) do
+				b.BackgroundColor3 = j == i and CORES.botaoAtivo or CORES.botao
+			end
+		end))
+	end
+	rotuloQuadro = rotulo("Quadro: -", 24)
+	rotuloQuadro.Font = Enum.Font.GothamBold
+	rotuloQuadro.TextSize = 17
+	rotuloQuadro.TextColor3 = CORES.texto
+
+	Player.aoMudar(function(t, q)
+		local ctx = Player.contexto()
+		if ctx then
+			rotuloQuadro.Text = string.format("Quadro %d / %d   %.3fs", q, Leitor.totalQuadros(ctx.clip, ctx.fps), t)
+		end
+	end)
+
+	-----------------------------------------------------------------------
+	-- 3. Curvas
+	-----------------------------------------------------------------------
+	secao("3. Curvas (estilo CapCut)")
+	local lt = linha()
+	botaoTrecho = botao(lt, 1, 1, "Trecho: -", nil, acao("trocar trecho", function()
+		local ctx = Api.ctx
+		assert(ctx, "escolha uma animação primeiro")
+		local n = #Curvas.trechos(ctx.clip)
+		if n > 0 then
+			trechoIndice = trechoIndice % n + 1
+		end
+		atualizarTrechoMembro()
+	end))
+	local lm = linha()
+	botaoMembro = botao(lm, 1, 1, "Membro: Corpo todo", nil, acao("trocar membro", function()
+		membroIndice = membroIndice % #membros + 1
+		atualizarTrechoMembro()
+	end))
+
+	-- editor da curva com 2 pontos arrastáveis
+	local TAM = 240
+	local MARGEM = 16
+	local editorLinha = Instance.new("Frame")
+	editorLinha.LayoutOrder = proximaOrdem()
+	editorLinha.Size = UDim2.new(1, 0, 0, TAM)
+	editorLinha.BackgroundTransparency = 1
+	editorLinha.Parent = rolagem
+	local editor = Instance.new("Frame")
+	editor.Name = "EditorCurva"
+	editor.Size = UDim2.fromOffset(TAM, TAM)
+	editor.Position = UDim2.new(0.5, -TAM / 2, 0, 0)
+	editor.BackgroundColor3 = CORES.caixa
+	editor.Active = true
+	editor.Parent = editorLinha
+	canto(editor, 6)
+	local desenho = Instance.new("Frame")
+	desenho.Size = UDim2.fromScale(1, 1)
+	desenho.BackgroundTransparency = 1
+	desenho.Parent = editor
+
+	local area = TAM - 2 * MARGEM
+	-- y vai de -0.5 (embaixo) a 1.5 (em cima) para caber "passa do ponto"
+	local function paraPixel(x, y)
+		return MARGEM + x * area, MARGEM + area - ((y + 0.5) / 2) * area
+	end
+	local function paraValor(px, py)
+		local x = (px - MARGEM) / area
+		local y = (MARGEM + area - py) / area * 2 - 0.5
+		return Util.clamp(x, 0, 1), Util.clamp(y, -0.5, 1.5)
+	end
+
+	local alcas = {}
+	for i = 1, 2 do
+		local a = Instance.new("TextButton")
+		a.Name = "Ponto" .. i
+		a.Text = tostring(i)
+		a.Font = Enum.Font.GothamBold
+		a.TextSize = 14
+		a.TextColor3 = Color3.new(0, 0, 0)
+		a.AutoButtonColor = false
+		a.Size = UDim2.fromOffset(30, 30)
+		a.AnchorPoint = Vector2.new(0.5, 0.5)
+		a.BackgroundColor3 = i == 1 and Config.Cores.Ponto1 or Config.Cores.Ponto2
+		a.ZIndex = 10
+		a.Parent = editor
+		canto(a, 15)
+		alcas[i] = a
+	end
+
+	redesenharEditor = function()
+		desenho:ClearAllChildren()
+		local cinza = Color3.fromRGB(90, 90, 100)
+		local x0, y0 = paraPixel(0, 0)
+		local x1, y1 = paraPixel(1, 1)
+		Cena3D.linha2D(desenho, x0, y0, x1, y0, 1, cinza, 1)
+		Cena3D.linha2D(desenho, x0, y1, x1, y1, 1, cinza, 1)
+		Cena3D.linha2D(desenho, x0, y0, x0, y1, 1, cinza, 1)
+		Cena3D.linha2D(desenho, x1, y0, x1, y1, 1, cinza, 1)
+		local p1x, p1y = paraPixel(pontos[1], pontos[2])
+		local p2x, p2y = paraPixel(pontos[3], pontos[4])
+		Cena3D.linha2D(desenho, x0, y0, p1x, p1y, 2, Config.Cores.Ponto1, 2)
+		Cena3D.linha2D(desenho, x1, y1, p2x, p2y, 2, Config.Cores.Ponto2, 2)
+		local ax, ay
+		for i = 0, 32 do
+			local x = i / 32
+			local y = Util.bezier(pontos[1], pontos[2], pontos[3], pontos[4], x)
+			local px, py = paraPixel(x, y)
+			if ax then
+				Cena3D.linha2D(desenho, ax, ay, px, py, 3, Config.Cores.Curva, 3)
+			end
+			ax, ay = px, py
+		end
+		alcas[1].Position = UDim2.fromOffset(p1x, p1y)
+		alcas[2].Position = UDim2.fromOffset(p2x, p2y)
+	end
+
+	local arrastando = nil
+	local function moverPara(i, posicaoTela)
+		local rel = Vector2.new(posicaoTela.X, posicaoTela.Y) - editor.AbsolutePosition
+		local x, y = paraValor(rel.X, rel.Y)
+		pontos[i * 2 - 1] = Util.round(x, 2)
+		pontos[i * 2] = Util.round(y, 2)
+		redesenharEditor()
+		atualizarCaixasCurva()
+	end
+	local function ehToque(input)
+		return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
+	end
+	local function ehMovimento(input)
+		return input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch
+	end
+	for i, a in ipairs(alcas) do
+		a.InputBegan:Connect(function(input)
+			if ehToque(input) then
+				arrastando = i
+			end
+		end)
+		a.InputEnded:Connect(function(input)
+			if ehToque(input) then
+				arrastando = nil
+			end
+		end)
+		a.InputChanged:Connect(function(input)
+			if arrastando and ehMovimento(input) then
+				moverPara(arrastando, input.Position)
+			end
+		end)
+	end
+	editor.InputChanged:Connect(function(input)
+		if arrastando and ehMovimento(input) then
+			moverPara(arrastando, input.Position)
+		end
+	end)
+	editor.InputEnded:Connect(function(input)
+		if ehToque(input) then
+			arrastando = nil
+		end
+	end)
+	-- toque no fundo do gráfico: leva o ponto mais perto até ali
+	editor.InputBegan:Connect(function(input)
+		if ehToque(input) and not arrastando then
+			local rel = Vector2.new(input.Position.X, input.Position.Y) - editor.AbsolutePosition
+			local melhor, dist = 1, math.huge
+			for i = 1, 2 do
+				local px, py = paraPixel(pontos[i * 2 - 1], pontos[i * 2])
+				local d = (Vector2.new(px, py) - rel).Magnitude
+				if d < dist then
+					melhor, dist = i, d
+				end
+			end
+			moverPara(melhor, input.Position)
+			arrastando = melhor
+		end
+	end)
+
+	-- curvas prontas
+	local prontas = Config.CurvasProntas
+	local porLinha = { 3, 2, 2 }
+	local k = 1
+	for _, n in ipairs(porLinha) do
+		local lpr = linha()
+		for i = 1, n do
+			local c = prontas[k]
+			if c then
+				botao(lpr, n, i, c.nome, nil, acao("curva " .. c.nome, function()
+					pontos = { c.pontos[1], c.pontos[2], c.pontos[3], c.pontos[4] }
+					redesenharEditor()
+					atualizarCaixasCurva()
+				end))
+			end
+			k = k + 1
+		end
+	end
+
+	local lc = linha(ALTURA + 18)
+	local caixas = {
+		campo(lc, 4, 1, "x1", pontos[1]),
+		campo(lc, 4, 2, "y1", pontos[2]),
+		campo(lc, 4, 3, "x2", pontos[3]),
+		campo(lc, 4, 4, "y2", pontos[4]),
+	}
+	atualizarCaixasCurva = function()
+		for i, c in ipairs(caixas) do
+			c.Text = tostring(pontos[i])
+		end
+	end
+	for i, c in ipairs(caixas) do
+		c.FocusLost:Connect(function()
+			pontos[i] = numero(c, pontos[i])
+			if i == 1 or i == 3 then
+				pontos[i] = Util.clamp(pontos[i], 0, 1)
+			else
+				pontos[i] = Util.clamp(pontos[i], -0.5, 1.5)
+			end
+			c.Text = tostring(pontos[i])
+			redesenharEditor()
+		end)
+	end
+
+	local la = linha()
+	botao(la, 2, 1, "Aplicar", CORES.verde, acao("aplicar curva", function()
+		assert(Api.ctx, "escolha uma animação primeiro")
+		Api.curva(trechoIndice, membros[membroIndice], { pontos[1], pontos[2], pontos[3], pontos[4] })
+	end))
+	botao(la, 2, 2, "Desfazer curva", nil, acao("desfazer curva", function()
+		assert(Api.ctx, "escolha uma animação primeiro")
+		local m = membros[membroIndice]
+		Api.removerCurva(trechoIndice, m ~= "*" and m or nil)
+		Cena3D.apagar("Curva")
+	end))
+	local ls = linha()
+	botao(ls, 1, 1, "Salvar cópia 60 fps", Color3.fromRGB(150, 100, 20), acao("salvar 60 fps", function()
+		local ks = Api.salvar()
+		pcall(function()
+			game:GetService("ChangeHistoryService"):SetWaypoint("Olho de Animador: salvar 60 fps")
+		end)
+		mostrarStatus("Salvo: " .. ks.Name)
+		recarregarAnims()
+	end))
+	rotulo("Arraste os pontos 1 e 2 (ou toque no gráfico). A original nunca muda: salvar cria uma cópia nova.", 54)
+
+	-----------------------------------------------------------------------
+	-- 4. Rastro / 5. Fantasma
+	-----------------------------------------------------------------------
+	secao("4. Rastro (mãos, pés, cabeça)")
+	local lr = linha()
+	botao(lr, 2, 1, "Mostrar rastro", CORES.verde, acao("rastro", function()
+		Api.rastro()
+	end))
+	botao(lr, 2, 2, "Apagar rastro", nil, acao("apagar rastro", function()
+		Api.Rastro.apagar()
+	end))
+	rotulo("Pontos longe = rápido. Pontos perto = lento.", 22)
+
+	secao("5. Fantasma")
+	local lf = linha(ALTURA + 18)
+	local caixaAntes = campo(lf, 3, 1, "Antes", 2)
+	local caixaDepois = campo(lf, 3, 2, "Depois", 2)
+	local caixaPassoF = campo(lf, 3, 3, "A cada", 2)
+	local lf2 = linha()
+	botao(lf2, 2, 1, "Ligar fantasma", CORES.verde, acao("fantasma", function()
+		Api.fantasma(numero(caixaAntes, 2), numero(caixaDepois, 2), numero(caixaPassoF, 2))
+	end))
+	botao(lf2, 2, 2, "Desligar", nil, acao("desligar fantasma", function()
+		Api.fantasmaDesligar()
+	end))
+	rotulo("Azul = quadros anteriores. Laranja = próximos.", 22)
+
+	-----------------------------------------------------------------------
+	-- 6. Velocidade
+	-----------------------------------------------------------------------
+	secao("6. Gráfico de velocidade")
+	local lg = linha()
+	local miniGrafico
+	botao(lg, 2, 1, "Mostrar gráfico", CORES.verde, acao("gráfico", function()
+		local dados = Api.grafico()
+		miniGrafico:ClearAllChildren()
+		local w = math.max(220, miniGrafico.AbsoluteSize.X)
+		Cena3D.desenharGrafico(miniGrafico, dados, w, 180, 11)
+	end))
+	botao(lg, 2, 2, "Impacto = quadro atual", nil, acao("marcar impacto", function()
+		assert(Player.ativo(), "abra o player e vá até o quadro do impacto")
+		Api.marcarImpacto(Player.quadro())
+	end))
+	local lg2 = linha()
+	botao(lg2, 1, 1, "Impacto automático", nil, acao("impacto automático", function()
+		Api.marcarImpacto(nil)
+	end))
+	miniGrafico = Instance.new("Frame")
+	miniGrafico.Name = "MiniGrafico"
+	miniGrafico.LayoutOrder = proximaOrdem()
+	miniGrafico.Size = UDim2.new(1, 0, 0, 180)
+	miniGrafico.BackgroundTransparency = 1
+	miniGrafico.ClipsDescendants = true
+	miniGrafico.Parent = rolagem
+
+	-----------------------------------------------------------------------
+	-- 7. Comparar / 8. Relatório
+	-----------------------------------------------------------------------
+	secao("7. Comparar (alinha pelo impacto)")
+	local lb = linha()
+	botaoB = botao(lb, 1, 1, "B: -", nil, acao("trocar B", function()
+		if #anims > 0 then
+			animBIndice = animBIndice % #anims + 1
+		end
+		botaoB.Text = "B: " .. (anims[animBIndice] and anims[animBIndice].Name or "(nenhuma)")
+	end))
+	local lb2 = linha()
+	botao(lb2, 2, 1, "Comparar", CORES.verde, acao("comparar", function()
+		local b = anims[animBIndice]
+		assert(b, "escolha a animação B")
+		Api.comparar(b)
+	end))
+	botao(lb2, 2, 2, "Parar", nil, acao("parar comparação", function()
+		Api.compararParar()
+	end))
+
+	secao("8. Relatório (no Output)")
+	local lrel = linha()
+	botao(lrel, 1, 1, "Gerar relatório", CORES.verde, acao("relatório", function()
+		Api.relatorio()
+	end))
+
+	-----------------------------------------------------------------------
+	-- Limpar e IA
+	-----------------------------------------------------------------------
+	secao("Ferramentas")
+	local lia = linha()
+	botao(lia, 2, 1, "Módulos p/ IA", nil, acao("instalar módulos", function()
+		assert(opcoes.instalar, "indisponível")
+		opcoes.instalar()
+		mostrarStatus("Módulos em ServerStorage.OlhoDeAnimador")
+	end))
+	botao(lia, 2, 2, "Ajuda no Output", nil, acao("ajuda", function()
+		Api.ajuda()
+	end))
+	local llimpar = linha(ALTURA + 10)
+	botao(llimpar, 1, 1, "LIMPAR TUDO", CORES.vermelho, acao("limpar", function()
+		Api.limpar()
+		botaoPlay.Text = "Play"
+		rotuloQuadro.Text = "Quadro: -"
+		if miniGrafico then
+			miniGrafico:ClearAllChildren()
+		end
+	end))
+	status = rotulo("Pronto.", 40)
+
+	-----------------------------------------------------------------------
+	-- Início
+	-----------------------------------------------------------------------
+	redesenharEditor()
+	pcall(function()
+		recarregarRigs()
+		if #rigs > 0 and #anims > 0 then
+			selecionarAtual()
+		else
+			atualizarInfo()
+		end
+	end)
+	ajustarCanvas()
+
+	local painel = {}
+	function painel.alternar()
+		janela.Enabled = not janela.Enabled
+		if janela.Enabled then
+			pcall(function()
+				recarregarRigs()
+				if not Api.ctx and #rigs > 0 and #anims > 0 then
+					selecionarAtual()
+				else
+					atualizarInfo()
+				end
+			end)
+		end
+		return janela.Enabled
+	end
+	function painel.aberto()
+		return janela.Enabled
+	end
+	function painel.destruir()
+		janela:Destroy()
+	end
+	painel.janela = janela
+	return painel
+end
+
+return Interface
+]]></ProtectedString></Properties></Item><Item class="Folder" referent="RBX00000010"><Properties><string name="Name">Modulos</string></Properties><Item class="ModuleScript" referent="RBX00000001"><Properties><string name="Name">Api</string><ProtectedString name="Source"><![CDATA[--[[
+	Olho de Animador — API (para a IA e para o painel)
+
+	Pela barra de comandos / run_luau:
+	  local Olho = require(game.ServerStorage.OlhoDeAnimador.Api)
+	  Olho.ajuda()
+	  Olho.selecionar("Rig", "Soco1")      -- rig no Workspace e animação salva
+	  Olho.mostrarQuadros(0, 30, 2)        -- 1
+	  Olho.play() / Olho.pause() / Olho.proximo() / Olho.anterior() / Olho.velocidade(0.25)  -- 2
+	  Olho.curva(2, "*", "estalo")         -- 3 (trecho 2 = K2→K3, "*" = corpo todo)
+	  Olho.salvar()                        -- 3 (grava cópia a 60 fps)
+	  Olho.rastro()                        -- 4
+	  Olho.fantasma(2, 2)                  -- 5
+	  Olho.grafico()                       -- 6
+	  Olho.comparar("Soco2")               -- 7
+	  Olho.relatorio()                     -- 8
+	  Olho.limpar()
+]]
+
+local Config = require(script.Parent.Config)
+local Util = require(script.Parent.Util)
+local Leitor = require(script.Parent.Leitor)
+local Esqueleto = require(script.Parent.Esqueleto)
+local Cena3D = require(script.Parent.Cena3D)
+local Quadros = require(script.Parent.Quadros)
+local Player = require(script.Parent.Player)
+local Curvas = require(script.Parent.Curvas)
+local Rastro = require(script.Parent.Rastro)
+local Fantasma = require(script.Parent.Fantasma)
+local Velocidade = require(script.Parent.Velocidade)
+local Comparar = require(script.Parent.Comparar)
+local Relatorio = require(script.Parent.Relatorio)
+
+local Api = {}
+
+Api.Config = Config
+Api.Util = Util
+Api.Leitor = Leitor
+Api.Esqueleto = Esqueleto
+Api.Cena3D = Cena3D
+Api.Quadros = Quadros
+Api.Player = Player
+Api.Curvas = Curvas
+Api.Rastro = Rastro
+Api.Fantasma = Fantasma
+Api.Velocidade = Velocidade
+Api.Comparar = Comparar
+Api.Relatorio = Relatorio
+
+Api.ctx = nil
+
+local function exigir()
+	assert(Api.ctx, "Olho de Animador: primeiro escolha um rig e uma animação com Olho.selecionar(rig, animacao)")
+	return Api.ctx
+end
+
+local function acharRig(rig)
+	if typeof(rig) == "Instance" then
+		return rig
+	end
+	for _, r in ipairs(Leitor.listarRigs()) do
+		if r.Name == rig then
+			return r
+		end
+	end
+	return nil
+end
+
+local function acharAnimacao(rig, anim)
+	if typeof(anim) == "Instance" then
+		return anim
+	end
+	local lista = Leitor.listarAnimacoes(rig)
+	if anim == nil then
+		return lista[1]
+	end
+	for _, a in ipairs(lista) do
+		if a.Name == anim then
+			return a
+		end
+	end
+	for _, a in ipairs(lista) do
+		if string.find(string.lower(a.Name), string.lower(anim), 1, true) then
+			return a
+		end
+	end
+	return nil
+end
+Api.acharAnimacao = acharAnimacao
+
+-- Lista rigs e animações (texto)
+function Api.listar()
+	local linhas = { "[Olho de Animador] Rigs e animações:" }
+	for _, rig in ipairs(Leitor.listarRigs()) do
+		local anims = Leitor.listarAnimacoes(rig)
+		local nomes = {}
+		for _, a in ipairs(anims) do
+			table.insert(nomes, a.Name .. " (" .. (a:IsA("CurveAnimation") and "Curve" or "KS") .. ")")
+		end
+		table.insert(linhas, string.format("  %s: %s", rig:GetFullName(), #nomes > 0 and table.concat(nomes, ", ") or "nenhuma animação em RBX_ANIMSAVES"))
+	end
+	local texto = table.concat(linhas, "\n")
+	print(texto)
+	return texto
+end
+
+--[[
+	Escolhe o rig (Model, ou nome) e a animação (instância, nome ou parte do nome).
+	Lê tudo numa cópia: a animação original não é alterada.
+]]
+function Api.selecionar(rig, anim)
+	local modelo = acharRig(rig)
+	assert(modelo, "Olho de Animador: rig não encontrado: " .. tostring(rig))
+	local animacao = acharAnimacao(modelo, anim)
+	assert(animacao, "Olho de Animador: animação não encontrada em ServerStorage.RBX_ANIMSAVES." .. modelo.Name)
+	Api.pararTudo()
+	local ctx = {
+		rig = modelo,
+		esq = Esqueleto.ler(modelo),
+		clip = Leitor.carregar(animacao),
+		fps = Config.FPS,
+		impactoManual = nil,
+	}
+	Api.ctx = ctx
+	local texto = "[Olho de Animador] Selecionado: " .. modelo.Name .. " (" .. ctx.esq.tipo .. ") | " .. Leitor.resumo(ctx.clip, ctx.fps)
+	print(texto)
+	return ctx, texto
+end
+
+-- 1
+function Api.mostrarQuadros(de, ate, passo)
+	return Quadros.mostrar(exigir(), { de = de, ate = ate, passo = passo })
+end
+
+-- 2
+local function garantirPlayer()
+	local ctx = exigir()
+	if not Player.ativo() or Player.contexto() ~= ctx then
+		Player.iniciar(ctx)
+	end
+	return ctx
+end
+Api.garantirPlayer = garantirPlayer
+
+function Api.play()
+	garantirPlayer()
+	Player.play()
+end
+function Api.pause()
+	garantirPlayer()
+	Player.pause()
+end
+function Api.alternar()
+	garantirPlayer()
+	Player.alternar()
+end
+function Api.proximo()
+	garantirPlayer()
+	Player.proximo()
+	return Player.quadro()
+end
+function Api.anterior()
+	garantirPlayer()
+	Player.anterior()
+	return Player.quadro()
+end
+function Api.irPara(q)
+	garantirPlayer()
+	Player.irPara(q)
+	return Player.quadro()
+end
+function Api.velocidade(v)
+	garantirPlayer()
+	Player.definirVelocidade(v)
+end
+
+-- 3
+function Api.trechos()
+	local lista = Curvas.trechos(exigir().clip)
+	local linhas = {}
+	for _, t in ipairs(lista) do
+		table.insert(linhas, t.indice .. ": " .. t.texto)
+	end
+	print("[Olho de Animador] Trechos:\n  " .. table.concat(linhas, "\n  "))
+	return lista
+end
+
+function Api.curva(trecho, parte, pontos)
+	local ctx = exigir()
+	local p = Curvas.aplicar(ctx.clip, trecho, parte or "*", pontos or "suave")
+	local legenda = string.format("Trecho K%d→K%d • %s", trecho, trecho + 1, (parte == nil or parte == "*") and "corpo todo" or parte)
+	Curvas.desenhar3D(ctx, p, legenda)
+	if Player.ativo() then
+		Player.redesenhar()
+	end
+	return p
+end
+
+function Api.removerCurva(trecho, parte)
+	local ctx = exigir()
+	Curvas.remover(ctx.clip, trecho, parte)
+	if Player.ativo() then
+		Player.redesenhar()
+	end
+end
+
+function Api.salvar(nome)
+	return Curvas.salvar(exigir(), nome)
+end
+
+-- 4
+function Api.rastro()
+	local ctx = garantirPlayer()
+	return Rastro.mostrar(ctx)
+end
+
+-- 5
+function Api.fantasma(antes, depois, passo)
+	local ctx = garantirPlayer()
+	Fantasma.ligar(ctx, antes, depois, passo)
+end
+function Api.fantasmaDesligar()
+	Fantasma.desligar()
+end
+
+-- 6
+function Api.grafico()
+	local ctx = exigir()
+	local _, dados = Velocidade.grafico3D(ctx)
+	return dados
+end
+
+function Api.marcarImpacto(q)
+	local ctx = exigir()
+	ctx.impactoManual = q
+	print("[Olho de Animador] Impacto marcado à mão: " .. (q and ("Q" .. q) or "automático"))
+end
+
+-- 7
+function Api.comparar(animB)
+	local ctx = exigir()
+	local b = acharAnimacao(ctx.rig, animB)
+	assert(b, "Olho de Animador: animação B não encontrada: " .. tostring(animB))
+	return Comparar.iniciar(ctx, b)
+end
+function Api.compararParar()
+	Comparar.parar()
+end
+
+-- 8
+function Api.relatorio()
+	local r, texto = Relatorio.gerar(exigir())
+	return texto, r
+end
+
+-- Para tudo que está tocando (sem apagar)
+function Api.pararTudo()
+	Fantasma.desligar()
+	Comparar.parar()
+	Player.parar()
+end
+
+-- Botão Limpar: apaga TUDO que o plugin criou no Workspace
+function Api.limpar()
+	Api.pararTudo()
+	Cena3D.apagar()
+	print("[Olho de Animador] Limpo: Workspace." .. Config.PastaWorkspace .. " apagado.")
+end
+
+function Api.ajuda()
+	local texto = [[
+[Olho de Animador] Como usar por código:
+  local Olho = require(game.ServerStorage.OlhoDeAnimador.Api)
+  Olho.listar()                          -- rigs e animações
+  Olho.selecionar("Rig", "Soco")         -- escolhe (trabalha numa cópia)
+  Olho.mostrarQuadros(de, ate, passo)    -- 1. cópias por quadro (máx. 24)
+  Olho.play() / pause() / proximo() / anterior() / irPara(q) / velocidade(0.25)  -- 2
+  Olho.trechos()                         -- 3. lista os trechos entre keyframes
+  Olho.curva(trecho, "Right Arm" ou "*", "estalo" ou {x1,y1,x2,y2})
+       prontas: suave, entrada, saida, estalo, segura, passa, linear
+  Olho.salvar()                          -- 3. grava cópia nova a 60 fps
+  Olho.rastro()                          -- 4. caminho de mãos, pés e cabeça
+  Olho.fantasma(antes, depois, passo)    -- 5. onion skin (fantasmaDesligar())
+  Olho.grafico()                         -- 6. velocidade + impacto
+  Olho.marcarImpacto(q)                  -- muda o impacto (nil = automático)
+  Olho.comparar("OutraAnimacao")         -- 7. lado a lado pelo impacto
+  Olho.relatorio()                       -- 8. relatório no Output
+  Olho.limpar()                          -- apaga tudo que o plugin criou
+Layout em 3D (olhando o rig DE FRENTE): quadros à sua direita (Q0 perto do rig),
+player/fantasma/rastro à sua esquerda, comparação mais à esquerda, quadro da curva
+na ponta esquerda, gráfico e relatório no alto, atrás do player.]]
+	print(texto)
+	return texto
+end
+
+return Api
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX00000002"><Properties><string name="Name">Config</string><ProtectedString name="Source"><![CDATA[--[[
+	Olho de Animador — Configuração
+
+	Todos os números que você pode querer mudar ficam aqui.
+]]
+
+local Config = {}
+
+Config.Versao = "1.0.0"
+
+-- Quadros por segundo usados para numerar os quadros e para analisar
+Config.FPS = 60
+-- Quadros por segundo da animação salva pelo editor de curvas
+Config.FPSSaida = 60
+
+-- Função 1: no máximo 24 cópias por vez (para não travar o celular)
+Config.MaxCopias = 24
+Config.CopiasPorFileira = 6
+Config.EspacoCopia = 5 -- distância entre cópias (studs)
+Config.EspacoFileira = 8 -- distância entre fileiras (para trás)
+Config.AlturaFileira = 6 -- cada fileira fica mais alta (arquibancada)
+
+-- Onde as coisas aparecem, em relação ao rig original (studs).
+-- Olhando o rig DE FRENTE: quadros à sua direita (lendo da esquerda para a
+-- direita), player/fantasma/rastro à sua esquerda, comparação mais à esquerda.
+Config.LadoQuadros = 8 -- distância até a primeira cópia de quadro
+Config.LadoPrevia = 7 -- boneco do player / fantasma / rastro (lado direito do rig)
+Config.LadoComparar = 14 -- segunda animação da comparação
+
+-- Rastro e gráfico: limite de pontos para não pesar
+Config.MaxPontosRastro = 90
+
+-- Nomes das pastas criadas pelo plugin
+Config.PastaWorkspace = "OlhoDeAnimador" -- tudo que aparece em 3D (o botão Limpar apaga)
+Config.PastaModulos = "OlhoDeAnimador" -- cópia dos módulos em ServerStorage (para a IA)
+Config.SufixoSalvo = " [Olho 60fps]"
+
+-- Inverte a direção dos estilos antigos (Cubic, Elastic, Bounce) como o Roblox faz.
+-- O estilo CubicV2 já usa a direção certa.
+Config.InverterDirecaoLegada = true
+
+-- Cores
+Config.Cores = {
+	Keyframe = Color3.fromRGB(255, 205, 0),
+	Meio = Color3.fromRGB(150, 150, 155),
+	Anterior = Color3.fromRGB(70, 140, 255),
+	Proximo = Color3.fromRGB(255, 120, 60),
+	Impacto = Color3.fromRGB(255, 40, 40),
+	Placa = Color3.fromRGB(25, 25, 30),
+	TextoClaro = Color3.fromRGB(255, 255, 255),
+	TextoEscuro = Color3.fromRGB(20, 20, 20),
+	Curva = Color3.fromRGB(0, 220, 255),
+	Ponto1 = Color3.fromRGB(255, 80, 200),
+	Ponto2 = Color3.fromRGB(120, 255, 90),
+}
+
+-- Membros acompanhados (rastro, velocidade, relatório)
+Config.Membros = {
+	{ id = "MaoDireita", nome = "Mão direita", cor = Color3.fromRGB(255, 70, 70) },
+	{ id = "MaoEsquerda", nome = "Mão esquerda", cor = Color3.fromRGB(70, 160, 255) },
+	{ id = "PeDireito", nome = "Pé direito", cor = Color3.fromRGB(255, 170, 40) },
+	{ id = "PeEsquerdo", nome = "Pé esquerdo", cor = Color3.fromRGB(60, 220, 120) },
+	{ id = "Cabeca", nome = "Cabeça", cor = Color3.fromRGB(240, 240, 240) },
+	{ id = "Tronco", nome = "Tronco", cor = Color3.fromRGB(190, 120, 255) },
+}
+
+-- Limites usados pelos avisos do relatório
+Config.Limites = {
+	Parado = 1.0, -- studs/s: abaixo disso o membro está parado
+	MovendoMinimo = 3.0, -- studs/s: membro que nunca passa disso é ignorado
+	InicioGolpe = 0.25, -- fração do pico que marca o começo do golpe
+	FimImpacto = 0.35, -- fração do pico que marca o impacto (depois do pico)
+	JanelaImpacto = 0.25, -- segundos depois do pico para procurar o impacto
+	PreparacaoMinima = 0.1, -- segundos
+	PausaImpactoJanela = 0.15, -- segundos depois do impacto
+	PausaImpactoQuadros = 2, -- quadros "quase parados" esperados no impacto
+	PausaImpactoFracao = 0.2, -- fração do pico considerada "quase parada"
+	VariacaoConstante = 0.2, -- variação de velocidade abaixo disso = quase constante
+	ParadaMesmoQuadro = 1, -- quadros de diferença para "todos param juntos"
+	PeChao = 0.25, -- studs acima do ponto mais baixo = pé no chão
+	PeEscorrega = 2.0, -- studs/s de deslize no chão
+	TorsoMargem = 0.8, -- encolhe a caixa do torso (evita falso aviso no ombro)
+}
+
+-- Curvas prontas (Bezier cúbica: x1, y1, x2, y2), na ordem dos botões
+Config.CurvasProntas = {
+	{ id = "suave", nome = "Suave", pontos = { 0.42, 0, 0.58, 1 } },
+	{ id = "entrada", nome = "Entrada", pontos = { 0.42, 0, 1, 1 } },
+	{ id = "saida", nome = "Saída", pontos = { 0, 0, 0.58, 1 } },
+	{ id = "estalo", nome = "Estalo", pontos = { 0.1, 0.9, 0.2, 1 } },
+	{ id = "segura", nome = "Segura e estala", pontos = { 0.8, 0, 0.9, 0.05 } },
+	{ id = "passa", nome = "Passa do ponto e volta", pontos = { 0.34, 1.56, 0.64, 1 } },
+	{ id = "linear", nome = "Linear", pontos = { 0, 0, 1, 1 } },
+}
+
+-- Nomes de marcadores que indicam o quadro de impacto
+Config.MarcadoresImpacto = { "impact", "impacto", "hit", "acerto", "golpe", "contato", "contact" }
+
+return Config
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX00000003"><Properties><string name="Name">Util</string><ProtectedString name="Source"><![CDATA[--[[
+	Olho de Animador — Utilidades matemáticas
+]]
+
+local TweenService = game:GetService("TweenService")
+
+local Config = require(script.Parent.Config)
+
+local Util = {}
+
+function Util.clamp(x, a, b)
+	if x < a then
+		return a
+	elseif x > b then
+		return b
+	end
+	return x
+end
+
+function Util.round(x, casas)
+	local m = 10 ^ (casas or 0)
+	return math.floor(x * m + 0.5) / m
+end
+
+function Util.quadro(t, fps)
+	return Util.round(t * (fps or Config.FPS))
+end
+
+function Util.tempo(q, fps)
+	return q / (fps or Config.FPS)
+end
+
+-- Completa com espaços até n letras (conta acentos como 1 letra)
+function Util.pad(s, n)
+	s = tostring(s)
+	local len = utf8.len(s) or #s
+	if len >= n then
+		return s
+	end
+	return s .. string.rep(" ", n - len)
+end
+
+function Util.fmt(x, casas)
+	return string.format("%." .. (casas or 2) .. "f", x)
+end
+
+---------------------------------------------------------------------------
+-- Bezier cúbica (estilo CapCut / CSS): pontos (0,0), (x1,y1), (x2,y2), (1,1)
+---------------------------------------------------------------------------
+local function bez(a, b, t)
+	-- curva 1D com pontos 0, a, b, 1
+	local u = 1 - t
+	return 3 * u * u * t * a + 3 * u * t * t * b + t * t * t
+end
+
+local function bezDeriv(a, b, t)
+	local u = 1 - t
+	return 3 * u * u * a + 6 * u * t * (b - a) + 3 * t * t * (1 - b)
+end
+
+-- Dado x (0..1, o tempo), devolve y (o progresso, pode passar de 1)
+function Util.bezier(x1, y1, x2, y2, x)
+	if x <= 0 then
+		return 0
+	elseif x >= 1 then
+		return 1
+	end
+	x1 = Util.clamp(x1, 0, 1)
+	x2 = Util.clamp(x2, 0, 1)
+	-- Newton, com bisseção de reserva
+	local t = x
+	for _ = 1, 8 do
+		local err = bez(x1, x2, t) - x
+		if math.abs(err) < 1e-6 then
+			break
+		end
+		local d = bezDeriv(x1, x2, t)
+		if math.abs(d) < 1e-6 then
+			break
+		end
+		t = t - err / d
+	end
+	if t < 0 or t > 1 or math.abs(bez(x1, x2, t) - x) > 1e-4 then
+		local lo, hi = 0, 1
+		t = x
+		for _ = 1, 40 do
+			local v = bez(x1, x2, t)
+			if v < x then
+				lo = t
+			else
+				hi = t
+			end
+			t = (lo + hi) / 2
+		end
+	end
+	return bez(y1, y2, t)
+end
+
+---------------------------------------------------------------------------
+-- Interpolação de CFrame que aceita passar do ponto (alpha > 1 ou < 0)
+---------------------------------------------------------------------------
+function Util.lerpCF(a, b, e)
+	if e >= 0 and e <= 1 then
+		return a:Lerp(b, e)
+	end
+	local pos = a.Position + (b.Position - a.Position) * e
+	local rel = a.Rotation:Inverse() * b.Rotation
+	local axis, angle = rel:ToAxisAngle()
+	local rot = a.Rotation
+	if angle == angle and axis.Magnitude > 1e-6 then
+		rot = a.Rotation * CFrame.fromAxisAngle(axis, angle * e)
+	end
+	return CFrame.new(pos) * rot
+end
+
+---------------------------------------------------------------------------
+-- Suavização dos Poses de KeyframeSequence
+---------------------------------------------------------------------------
+local estilos = {
+	Linear = Enum.EasingStyle.Linear,
+	Cubic = Enum.EasingStyle.Cubic,
+	CubicV2 = Enum.EasingStyle.Cubic,
+	Elastic = Enum.EasingStyle.Elastic,
+	Bounce = Enum.EasingStyle.Bounce,
+}
+
+local inverter = {
+	[Enum.EasingDirection.In] = Enum.EasingDirection.Out,
+	[Enum.EasingDirection.Out] = Enum.EasingDirection.In,
+	[Enum.EasingDirection.InOut] = Enum.EasingDirection.InOut,
+}
+
+function Util.suavizar(alpha, poseEstilo, poseDirecao)
+	local nomeEstilo = poseEstilo and poseEstilo.Name or "Linear"
+	if nomeEstilo == "Constant" then
+		return 0
+	end
+	local estilo = estilos[nomeEstilo] or Enum.EasingStyle.Linear
+	if estilo == Enum.EasingStyle.Linear then
+		return alpha
+	end
+	local direcao = Enum.EasingDirection[poseDirecao and poseDirecao.Name or "In"] or Enum.EasingDirection.In
+	if Config.InverterDirecaoLegada and nomeEstilo ~= "CubicV2" then
+		direcao = inverter[direcao]
+	end
+	local ok, valor = pcall(function()
+		return TweenService:GetValue(alpha, estilo, direcao)
+	end)
+	if ok and type(valor) == "number" then
+		return valor
+	end
+	return alpha
+end
+
+---------------------------------------------------------------------------
+-- Estatística
+---------------------------------------------------------------------------
+function Util.media(lista, de, ate)
+	de = de or 1
+	ate = ate or #lista
+	local s, n = 0, 0
+	for i = de, ate do
+		s = s + lista[i]
+		n = n + 1
+	end
+	if n == 0 then
+		return 0
+	end
+	return s / n
+end
+
+function Util.desvio(lista, de, ate)
+	local m = Util.media(lista, de, ate)
+	de = de or 1
+	ate = ate or #lista
+	local s, n = 0, 0
+	for i = de, ate do
+		s = s + (lista[i] - m) ^ 2
+		n = n + 1
+	end
+	if n == 0 then
+		return 0
+	end
+	return math.sqrt(s / n)
+end
+
+-- Junta quadros em intervalos: {1,2,3,7,8} -> "Q1–Q3, Q7–Q8"
+function Util.intervalos(lista)
+	if #lista == 0 then
+		return "nenhum"
+	end
+	table.sort(lista)
+	local partes = {}
+	local ini, ant = lista[1], lista[1]
+	for i = 2, #lista + 1 do
+		local v = lista[i]
+		if v ~= ant + 1 then
+			if ini == ant then
+				table.insert(partes, "Q" .. ini)
+			else
+				table.insert(partes, "Q" .. ini .. "–Q" .. ant)
+			end
+			ini = v
+		end
+		ant = v
+	end
+	return table.concat(partes, ", ")
+end
+
+return Util
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX00000004"><Properties><string name="Name">Leitor</string><ProtectedString name="Source"><![CDATA[--[[
+	Olho de Animador — Leitor de animações
+
+	Lê KeyframeSequence e CurveAnimation de ServerStorage.RBX_ANIMSAVES.<rig>.
+	A animação original NUNCA é alterada: o leitor trabalha numa cópia
+	(Clone) guardada só na memória.
+
+	Um "clip" é uma tabela com:
+	  nome, tipo, origem (a original, só para referência), copia,
+	  duracao, loop, prioridade, chaves (tempos dos keyframes),
+	  marcadores { {nome, tempo} }, partes { [nomeDaParte] = trilha },
+	  curvas (ajustes do editor de curvas; ver Curvas.lua)
+]]
+
+local ServerStorage = game:GetService("ServerStorage")
+
+local Util = require(script.Parent.Util)
+
+local Leitor = {}
+
+---------------------------------------------------------------------------
+-- Onde ficam as animações
+---------------------------------------------------------------------------
+function Leitor.pastaSaves()
+	return ServerStorage:FindFirstChild("RBX_ANIMSAVES")
+end
+
+local function ehAnimacao(inst)
+	return inst:IsA("KeyframeSequence") or inst:IsA("CurveAnimation")
+end
+Leitor.ehAnimacao = ehAnimacao
+
+local function ehRig(model)
+	if not model:IsA("Model") then
+		return false
+	end
+	return model:FindFirstChildOfClass("Humanoid") ~= nil or model:FindFirstChildOfClass("AnimationController") ~= nil
+end
+Leitor.ehRig = ehRig
+
+-- Rigs no Workspace (primeiro os que têm animações salvas)
+function Leitor.listarRigs()
+	local saves = Leitor.pastaSaves()
+	local comSaves, semSaves = {}, {}
+	for _, d in ipairs(workspace:GetDescendants()) do
+		if ehRig(d) and not d:FindFirstAncestor("OlhoDeAnimador") then
+			if saves and saves:FindFirstChild(d.Name) then
+				table.insert(comSaves, d)
+			else
+				table.insert(semSaves, d)
+			end
+		end
+	end
+	for _, r in ipairs(semSaves) do
+		table.insert(comSaves, r)
+	end
+	return comSaves
+end
+
+-- Animações salvas para um rig (por nome ou Model)
+function Leitor.listarAnimacoes(rig)
+	local nome = typeof(rig) == "Instance" and rig.Name or rig
+	local saves = Leitor.pastaSaves()
+	local lista = {}
+	local pasta = saves and saves:FindFirstChild(nome)
+	if pasta then
+		for _, a in ipairs(pasta:GetDescendants()) do
+			if ehAnimacao(a) then
+				table.insert(lista, a)
+			end
+		end
+	end
+	table.sort(lista, function(a, b)
+		return a.Name < b.Name
+	end)
+	return lista
+end
+
+-- Todas as animações salvas (de todos os rigs)
+function Leitor.listarTodas()
+	local saves = Leitor.pastaSaves()
+	local lista = {}
+	if saves then
+		for _, a in ipairs(saves:GetDescendants()) do
+			if ehAnimacao(a) then
+				table.insert(lista, a)
+			end
+		end
+	end
+	return lista
+end
+
+---------------------------------------------------------------------------
+-- KeyframeSequence
+---------------------------------------------------------------------------
+local function lerKeyframeSequence(ks, clip)
+	local keyframes = ks:GetKeyframes()
+	table.sort(keyframes, function(a, b)
+		return a.Time < b.Time
+	end)
+	local tempos = {}
+	local trilhasTodas = {} -- incluindo poses com peso 0
+	for _, kf in ipairs(keyframes) do
+		table.insert(tempos, kf.Time)
+		for _, pose in ipairs(kf:GetDescendants()) do
+			if pose:IsA("Pose") then
+				local lista = trilhasTodas[pose.Name]
+				if not lista then
+					lista = {}
+					trilhasTodas[pose.Name] = lista
+				end
+				table.insert(lista, {
+					t = kf.Time,
+					cf = pose.CFrame,
+					estilo = pose.EasingStyle,
+					direcao = pose.EasingDirection,
+					peso = pose.Weight,
+				})
+			end
+		end
+		local ok, marcadores = pcall(function()
+			return kf:GetMarkers()
+		end)
+		if ok and marcadores then
+			for _, m in ipairs(marcadores) do
+				table.insert(clip.marcadores, { nome = m.Name, valor = m.Value, tempo = kf.Time })
+			end
+		end
+		if kf.Name ~= "Keyframe" and kf.Name ~= "" then
+			-- keyframes com nome também funcionam como marcador
+			table.insert(clip.marcadores, { nome = kf.Name, valor = "", tempo = kf.Time })
+		end
+	end
+	for nome, lista in pairs(trilhasTodas) do
+		-- Poses com peso 0 são apenas "suporte" da hierarquia (não foram animadas)
+		local chaves = {}
+		for _, k in ipairs(lista) do
+			if k.peso ~= 0 then
+				table.insert(chaves, k)
+			end
+		end
+		if #chaves == 0 then
+			chaves = lista
+		end
+		clip.partes[nome] = { tipo = "chaves", chaves = chaves }
+	end
+	clip.chaves = tempos
+	clip.duracao = #tempos > 0 and tempos[#tempos] or 0
+	clip.loop = ks.Loop
+	clip.prioridade = ks.Priority
+end
+
+local function avaliarChaves(trilha, t)
+	local ch = trilha.chaves
+	local n = #ch
+	if n == 0 then
+		return CFrame.identity
+	end
+	if t <= ch[1].t then
+		return ch[1].cf
+	end
+	if t >= ch[n].t then
+		return ch[n].cf
+	end
+	-- busca binária
+	local lo, hi = 1, n
+	while hi - lo > 1 do
+		local mid = math.floor((lo + hi) / 2)
+		if ch[mid].t <= t then
+			lo = mid
+		else
+			hi = mid
+		end
+	end
+	local a, b = ch[lo], ch[hi]
+	local span = b.t - a.t
+	if span <= 1e-6 then
+		return b.cf
+	end
+	local alpha = (t - a.t) / span
+	-- a suavização do pose de partida vale até o próximo
+	local e = Util.suavizar(alpha, a.estilo, a.direcao)
+	return Util.lerpCF(a.cf, b.cf, e)
+end
+
+---------------------------------------------------------------------------
+-- CurveAnimation
+---------------------------------------------------------------------------
+local function chavesDeCurva(floatCurve, set)
+	if not floatCurve then
+		return
+	end
+	local ok, chaves = pcall(function()
+		return floatCurve:GetKeys()
+	end)
+	if ok and chaves then
+		for _, k in ipairs(chaves) do
+			set[math.floor(k.Time * 10000 + 0.5) / 10000] = true
+		end
+	end
+end
+
+local function filhoCanal(curva, eixo)
+	-- Vector3Curve / EulerRotationCurve têm métodos X(), Y(), Z()
+	local ok, fc = pcall(function()
+		return curva[eixo](curva)
+	end)
+	if ok and fc then
+		return fc
+	end
+	return curva:FindFirstChild(eixo)
+end
+
+local function lerCurveAnimation(anim, clip)
+	local temposSet = {}
+	local function visitar(pasta)
+		for _, filho in ipairs(pasta:GetChildren()) do
+			if filho:IsA("Folder") then
+				local pos, rot
+				for _, c in ipairs(filho:GetChildren()) do
+					if c:IsA("Vector3Curve") then
+						pos = c
+					elseif c:IsA("EulerRotationCurve") or c:IsA("RotationCurve") then
+						rot = c
+					end
+				end
+				if pos or rot then
+					local trilha = { tipo = "curva", pos = pos, rot = rot }
+					if pos then
+						trilha.px, trilha.py, trilha.pz = filhoCanal(pos, "X"), filhoCanal(pos, "Y"), filhoCanal(pos, "Z")
+						chavesDeCurva(trilha.px, temposSet)
+						chavesDeCurva(trilha.py, temposSet)
+						chavesDeCurva(trilha.pz, temposSet)
+					end
+					if rot and rot:IsA("EulerRotationCurve") then
+						trilha.rx, trilha.ry, trilha.rz = filhoCanal(rot, "X"), filhoCanal(rot, "Y"), filhoCanal(rot, "Z")
+						chavesDeCurva(trilha.rx, temposSet)
+						chavesDeCurva(trilha.ry, temposSet)
+						chavesDeCurva(trilha.rz, temposSet)
+					elseif rot then
+						local ok, chaves = pcall(function()
+							return rot:GetKeys()
+						end)
+						if ok and chaves then
+							for _, k in ipairs(chaves) do
+								temposSet[math.floor(k.Time * 10000 + 0.5) / 10000] = true
+							end
+						end
+					end
+					clip.partes[filho.Name] = trilha
+				end
+				visitar(filho)
+			elseif filho:IsA("MarkerCurve") then
+				local ok, marcas = pcall(function()
+					return filho:GetMarkers()
+				end)
+				if ok and type(marcas) == "table" then
+					for _, m in ipairs(marcas) do
+						local tempo = m.Time or m.time
+						local valor = m.Value or m.Marker or m.value
+						if tempo then
+							table.insert(clip.marcadores, { nome = filho.Name, valor = tostring(valor or ""), tempo = tempo })
+						end
+					end
+				end
+			end
+		end
+	end
+	visitar(anim)
+	local tempos = {}
+	for t in pairs(temposSet) do
+		table.insert(tempos, t)
+	end
+	table.sort(tempos)
+	clip.chaves = tempos
+	clip.duracao = #tempos > 0 and tempos[#tempos] or 0
+	clip.loop = anim.Loop
+	clip.prioridade = anim.Priority
+end
+
+local function valorCanal(fc, t)
+	if not fc then
+		return 0
+	end
+	local ok, v = pcall(function()
+		return fc:GetValueAtTime(t)
+	end)
+	if ok and type(v) == "number" then
+		return v
+	end
+	return 0
+end
+
+local function avaliarCurva(trilha, t)
+	local pos = Vector3.zero
+	if trilha.pos then
+		pos = Vector3.new(valorCanal(trilha.px, t), valorCanal(trilha.py, t), valorCanal(trilha.pz, t))
+	end
+	local rot = CFrame.identity
+	if trilha.rot then
+		local ok, cf = pcall(function()
+			return trilha.rot:GetRotationAtTime(t)
+		end)
+		if not (ok and typeof(cf) == "CFrame") and trilha.rot:IsA("RotationCurve") then
+			ok, cf = pcall(function()
+				return trilha.rot:GetValueAtTime(t)
+			end)
+		end
+		if ok and typeof(cf) == "CFrame" then
+			rot = cf.Rotation
+		elseif trilha.rx then
+			local ordem = trilha.rot.RotationOrder or Enum.RotationOrder.XYZ
+			rot = CFrame.fromEulerAngles(valorCanal(trilha.rx, t), valorCanal(trilha.ry, t), valorCanal(trilha.rz, t), ordem)
+		end
+	end
+	return CFrame.new(pos) * rot
+end
+
+---------------------------------------------------------------------------
+-- API pública
+---------------------------------------------------------------------------
+function Leitor.carregar(anim)
+	assert(typeof(anim) == "Instance" and ehAnimacao(anim), "Olho de Animador: escolha uma KeyframeSequence ou CurveAnimation")
+	local copia = anim:Clone() -- trabalha sempre numa cópia
+	local clip = {
+		nome = anim.Name,
+		tipo = anim.ClassName,
+		origem = anim,
+		copia = copia,
+		partes = {},
+		marcadores = {},
+		chaves = {},
+		curvas = {},
+		duracao = 0,
+	}
+	if anim:IsA("KeyframeSequence") then
+		lerKeyframeSequence(copia, clip)
+	else
+		lerCurveAnimation(copia, clip)
+	end
+	return clip
+end
+
+-- Pose "pura" (sem os ajustes de curva): { [nomeDaParte] = CFrame (Transform) }
+function Leitor.poseBruta(clip, t)
+	local pose = {}
+	for nome, trilha in pairs(clip.partes) do
+		if trilha.tipo == "chaves" then
+			pose[nome] = avaliarChaves(trilha, t)
+		else
+			pose[nome] = avaliarCurva(trilha, t)
+		end
+	end
+	return pose
+end
+
+-- Pose final no tempo t (com os ajustes feitos no editor de curvas)
+function Leitor.poseEm(clip, t)
+	t = Util.clamp(t, 0, clip.duracao)
+	local pose = Leitor.poseBruta(clip, t)
+	if #clip.curvas == 0 then
+		return pose
+	end
+	-- primeiro as curvas do corpo todo ("*"), depois as de um membro só
+	for passo = 1, 2 do
+		for _, ajuste in ipairs(clip.curvas) do
+			local doCorpo = ajuste.parte == "*"
+			if (passo == 1 and doCorpo) or (passo == 2 and not doCorpo) then
+				local t0, t1 = clip.chaves[ajuste.trecho], clip.chaves[ajuste.trecho + 1]
+				if t0 and t1 and t1 > t0 and t >= t0 and t <= t1 then
+					local alpha = (t - t0) / (t1 - t0)
+					local p = ajuste.pontos
+					local e = Util.bezier(p[1], p[2], p[3], p[4], alpha)
+					local a = Leitor.poseBruta(clip, t0)
+					local b = Leitor.poseBruta(clip, t1)
+					for nome in pairs(clip.partes) do
+						if doCorpo or nome == ajuste.parte then
+							pose[nome] = Util.lerpCF(a[nome] or CFrame.identity, b[nome] or CFrame.identity, e)
+						end
+					end
+				end
+			end
+		end
+	end
+	return pose
+end
+
+-- O quadro q é um keyframe?
+function Leitor.ehKeyframe(clip, q, fps)
+	for _, t in ipairs(clip.chaves) do
+		if Util.quadro(t, fps) == q then
+			return true
+		end
+	end
+	return false
+end
+
+function Leitor.totalQuadros(clip, fps)
+	return Util.quadro(clip.duracao, fps)
+end
+
+function Leitor.resumo(clip, fps)
+	return string.format(
+		"%s (%s) | %.2fs | %d quadros @%dfps | %d keyframes | %d partes animadas",
+		clip.nome,
+		clip.tipo,
+		clip.duracao,
+		Leitor.totalQuadros(clip, fps),
+		fps,
+		#clip.chaves,
+		(function()
+			local n = 0
+			for _ in pairs(clip.partes) do
+				n = n + 1
+			end
+			return n
+		end)()
+	)
+end
+
+return Leitor
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX00000005"><Properties><string name="Name">Esqueleto</string><ProtectedString name="Source"><![CDATA[--[[
+	Olho de Animador — Esqueleto do rig
+
+	Lê as juntas do rig (Motor6D no R6/R15 e AnimationConstraint no R15 do
+	Rustudio) e calcula onde cada parte fica para uma pose.
+
+	Fórmula de cada junta:  Parte1 = Parte0 * C0 * Transform * C1:Inverse()
+
+	Também cria "cópias estáticas": clones do rig, ancorados, sem scripts,
+	sem juntas e sem roupas, que só servem para mostrar uma pose parada.
+]]
+
+local Config = require(script.Parent.Config)
+
+local Esqueleto = {}
+
+local function raizDoRig(rig)
+	return rig:FindFirstChild("HumanoidRootPart") or rig.PrimaryPart
+end
+
+local function yaw(cf)
+	local look = cf.LookVector
+	local flat = Vector3.new(look.X, 0, look.Z)
+	if flat.Magnitude < 1e-3 then
+		flat = Vector3.new(0, 0, -1)
+	end
+	return CFrame.lookAt(cf.Position, cf.Position + flat.Unit)
+end
+Esqueleto.yaw = yaw
+
+function Esqueleto.ler(rig)
+	assert(typeof(rig) == "Instance" and rig:IsA("Model"), "Olho de Animador: escolha um rig (Model)")
+	local partes = {}
+	for _, d in ipairs(rig:GetDescendants()) do
+		if d:IsA("BasePart") and not partes[d.Name] then
+			partes[d.Name] = d
+		end
+	end
+
+	-- juntas animáveis
+	local juntasPorFilho = {}
+	for _, d in ipairs(rig:GetDescendants()) do
+		if d:IsA("Motor6D") and d.Part0 and d.Part1 and d.Part0:IsDescendantOf(rig) and d.Part1:IsDescendantOf(rig) then
+			juntasPorFilho[d.Part1.Name] = { p0 = d.Part0.Name, p1 = d.Part1.Name, c0 = d.C0, c1 = d.C1, nome = d.Name }
+		elseif d:IsA("AnimationConstraint") and d.Attachment0 and d.Attachment1 then
+			local a0, a1 = d.Attachment0, d.Attachment1
+			local p0, p1 = a0.Parent, a1.Parent
+			if p0 and p1 and p0:IsA("BasePart") and p1:IsA("BasePart") and p0:IsDescendantOf(rig) and p1:IsDescendantOf(rig) then
+				if not juntasPorFilho[p1.Name] then
+					juntasPorFilho[p1.Name] = { p0 = p0.Name, p1 = p1.Name, c0 = a0.CFrame, c1 = a1.CFrame, nome = d.Name }
+				end
+			end
+		end
+	end
+
+	local raiz = raizDoRig(rig)
+	assert(raiz, "Olho de Animador: o rig não tem HumanoidRootPart nem PrimaryPart")
+
+	-- ordem: da raiz para as pontas
+	local filhosDe = {}
+	for _, j in pairs(juntasPorFilho) do
+		filhosDe[j.p0] = filhosDe[j.p0] or {}
+		table.insert(filhosDe[j.p0], j)
+	end
+	local juntas = {}
+	local noEsqueleto = { [raiz.Name] = true }
+	local fila = { raiz.Name }
+	while #fila > 0 do
+		local atual = table.remove(fila, 1)
+		for _, j in ipairs(filhosDe[atual] or {}) do
+			if not noEsqueleto[j.p1] then
+				noEsqueleto[j.p1] = true
+				table.insert(juntas, j)
+				table.insert(fila, j.p1)
+			end
+		end
+	end
+
+	-- partes extras (armas soldadas etc.) seguem a parte do esqueleto em que estão presas
+	local ligacoes = {}
+	local function ligar(a, b)
+		if a and b and a:IsDescendantOf(rig) and b:IsDescendantOf(rig) then
+			ligacoes[a.Name] = ligacoes[a.Name] or {}
+			ligacoes[b.Name] = ligacoes[b.Name] or {}
+			table.insert(ligacoes[a.Name], b.Name)
+			table.insert(ligacoes[b.Name], a.Name)
+		end
+	end
+	for _, d in ipairs(rig:GetDescendants()) do
+		if d:IsA("JointInstance") and not d:IsA("Motor6D") then
+			ligar(d.Part0, d.Part1)
+		elseif d:IsA("WeldConstraint") then
+			ligar(d.Part0, d.Part1)
+		end
+	end
+	local extras = {}
+	local visitados = {}
+	for nome in pairs(noEsqueleto) do
+		visitados[nome] = true
+	end
+	local filaExtras = {}
+	for nome in pairs(noEsqueleto) do
+		table.insert(filaExtras, nome)
+	end
+	while #filaExtras > 0 do
+		local atual = table.remove(filaExtras, 1)
+		for _, outro in ipairs(ligacoes[atual] or {}) do
+			if not visitados[outro] then
+				visitados[outro] = true
+				local base = extras[atual] and extras[atual].base or atual
+				extras[outro] = { base = base, offset = partes[base].CFrame:ToObjectSpace(partes[outro].CFrame) }
+				table.insert(filaExtras, outro)
+			end
+		end
+	end
+	for nome, parte in pairs(partes) do
+		if not visitados[nome] then
+			extras[nome] = { base = raiz.Name, offset = raiz.CFrame:ToObjectSpace(parte.CFrame) }
+		end
+	end
+
+	local tamanhos = {}
+	for nome, parte in pairs(partes) do
+		tamanhos[nome] = parte.Size
+	end
+
+	local tipo = "Outro"
+	if partes.UpperTorso then
+		tipo = "R15"
+	elseif partes.Torso then
+		tipo = "R6"
+	end
+
+	return {
+		rig = rig,
+		raiz = raiz.Name,
+		raizCF = raiz.CFrame,
+		base = yaw(raiz.CFrame),
+		juntas = juntas,
+		extras = extras,
+		tamanhos = tamanhos,
+		tipo = tipo,
+		altura = raiz.Position.Y,
+	}
+end
+
+-- Posição no mundo de cada parte, para uma pose, com a raiz em raizCF
+function Esqueleto.mundo(esq, pose, raizCF)
+	local mundo = { [esq.raiz] = raizCF or esq.raizCF }
+	for _, j in ipairs(esq.juntas) do
+		local p0 = mundo[j.p0]
+		if p0 then
+			local t = pose and pose[j.p1] or CFrame.identity
+			mundo[j.p1] = p0 * j.c0 * t * j.c1:Inverse()
+		end
+	end
+	for nome, ex in pairs(esq.extras) do
+		local base = mundo[ex.base]
+		if base then
+			mundo[nome] = base * ex.offset
+		end
+	end
+	return mundo
+end
+
+-- Mesma pose, mas a raiz vai para outro lugar (mantendo a rotação do rig)
+function Esqueleto.raizEm(esq, deslocamento)
+	-- deslocamento: Vector3 no espaço "yaw" do rig (X = direita, Y = cima, Z = trás)
+	local base = esq.base
+	local rotRaiz = base:ToObjectSpace(esq.raizCF)
+	return (base * CFrame.new(deslocamento)) * rotRaiz
+end
+
+---------------------------------------------------------------------------
+-- Pontos acompanhados (mãos, pés, cabeça, tronco)
+---------------------------------------------------------------------------
+local function ponta(mundo, tamanhos, nome)
+	local cf = mundo[nome]
+	if not cf then
+		return nil
+	end
+	local s = tamanhos[nome]
+	return (cf * CFrame.new(0, -s.Y / 2, 0)).Position
+end
+
+local function centro(mundo, nome)
+	local cf = mundo[nome]
+	return cf and cf.Position or nil
+end
+
+function Esqueleto.pontos(esq, mundo)
+	local t = esq.tamanhos
+	if esq.tipo == "R15" then
+		return {
+			MaoDireita = centro(mundo, "RightHand") or ponta(mundo, t, "RightLowerArm"),
+			MaoEsquerda = centro(mundo, "LeftHand") or ponta(mundo, t, "LeftLowerArm"),
+			PeDireito = centro(mundo, "RightFoot") or ponta(mundo, t, "RightLowerLeg"),
+			PeEsquerdo = centro(mundo, "LeftFoot") or ponta(mundo, t, "LeftLowerLeg"),
+			Cabeca = centro(mundo, "Head"),
+			Tronco = centro(mundo, "UpperTorso"),
+		}
+	end
+	return {
+		MaoDireita = ponta(mundo, t, "Right Arm"),
+		MaoEsquerda = ponta(mundo, t, "Left Arm"),
+		PeDireito = ponta(mundo, t, "Right Leg"),
+		PeEsquerdo = ponta(mundo, t, "Left Leg"),
+		Cabeca = centro(mundo, "Head"),
+		Tronco = centro(mundo, "Torso"),
+	}
+end
+
+-- Ponto mais baixo do pé (para detectar pé escorregando)
+function Esqueleto.solaDoPe(esq, mundo, lado)
+	if esq.tipo == "R15" then
+		local nome = lado == "D" and "RightFoot" or "LeftFoot"
+		local cf = mundo[nome]
+		if not cf then
+			return nil
+		end
+		return (cf * CFrame.new(0, -esq.tamanhos[nome].Y / 2, 0)).Position
+	end
+	return ponta(mundo, esq.tamanhos, lado == "D" and "Right Leg" or "Left Leg")
+end
+
+---------------------------------------------------------------------------
+-- Cópias estáticas
+---------------------------------------------------------------------------
+local REMOVER = {
+	"LuaSourceContainer",
+	"Humanoid",
+	"AnimationController",
+	"Animator",
+	"JointInstance",
+	"WeldConstraint",
+	"Constraint",
+	"Clothing",
+	"ShirtGraphic",
+	"Accessory",
+	"BodyColors",
+	"ForceField",
+	"Sound",
+}
+
+function Esqueleto.copiaEstatica(esq, parent, nome)
+	local rig = esq.rig
+	local arquivavel = rig.Archivable
+	rig.Archivable = true
+	local modelo = rig:Clone()
+	rig.Archivable = arquivavel
+	assert(modelo, "Olho de Animador: não consegui clonar o rig")
+	for _, d in ipairs(modelo:GetDescendants()) do
+		for _, classe in ipairs(REMOVER) do
+			if d:IsA(classe) then
+				d:Destroy()
+				break
+			end
+		end
+	end
+	local partes = {}
+	for _, d in ipairs(modelo:GetDescendants()) do
+		if d:IsA("BasePart") then
+			d.Anchored = true
+			d.CanCollide = false
+			d.CanTouch = false
+			d.CanQuery = false
+			d.CastShadow = false
+			d.Locked = true
+			if not partes[d.Name] then
+				partes[d.Name] = d
+			end
+		end
+	end
+	modelo.Name = nome or (rig.Name .. "_Olho")
+	modelo:SetAttribute("OlhoDeAnimador", true)
+	modelo.Parent = parent
+	return { modelo = modelo, partes = partes }
+end
+
+function Esqueleto.posar(copia, esq, pose, raizCF)
+	local mundo = Esqueleto.mundo(esq, pose, raizCF)
+	local lista, cfs = {}, {}
+	for nome, cf in pairs(mundo) do
+		local p = copia.partes[nome]
+		if p and p.Parent then
+			table.insert(lista, p)
+			table.insert(cfs, cf)
+		end
+	end
+	local ok = pcall(function()
+		workspace:BulkMoveTo(lista, cfs, Enum.BulkMoveMode.FireCFrameChanged)
+	end)
+	if not ok then
+		for i, p in ipairs(lista) do
+			p.CFrame = cfs[i]
+		end
+	end
+	return mundo
+end
+
+function Esqueleto.colorir(copia, cor, transparencia)
+	for nome, p in pairs(copia.partes) do
+		if nome ~= "HumanoidRootPart" then
+			if cor then
+				p.Color = cor
+				if p:IsA("MeshPart") then
+					p.TextureID = ""
+				end
+				for _, filho in ipairs(p:GetChildren()) do
+					if filho:IsA("SpecialMesh") then
+						filho.TextureId = ""
+					end
+				end
+			end
+			if transparencia then
+				p.Transparency = transparencia
+				for _, filho in ipairs(p:GetChildren()) do
+					if filho:IsA("Decal") then
+						filho.Transparency = transparencia
+					end
+				end
+			end
+		end
+	end
+	local hrp = copia.partes.HumanoidRootPart
+	if hrp then
+		hrp.Transparency = 1
+	end
+end
+
+-- Altura do topo da cabeça para pôr a placa em cima
+function Esqueleto.topo(mundo, esq)
+	local cabeca = mundo.Head
+	if cabeca then
+		return cabeca.Position.Y + esq.tamanhos.Head.Y / 2
+	end
+	local maior = -math.huge
+	for _, cf in pairs(mundo) do
+		maior = math.max(maior, cf.Position.Y)
+	end
+	return maior + 1
+end
+
+Esqueleto.Config = Config
+return Esqueleto
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX00000006"><Properties><string name="Name">Cena3D</string><ProtectedString name="Source"><![CDATA[--[[
+	Olho de Animador — Peças 3D (placas, pontos, linhas, gráficos)
+
+	Tudo fica em Workspace.OlhoDeAnimador. O botão "Limpar" apaga essa pasta.
+	Os textos usam SurfaceGui em placas (os prints do Rustudio mostram
+	SurfaceGui; BillboardGui não aparece nos prints).
+]]
+
+local Config = require(script.Parent.Config)
+
+local Cena3D = {}
+
+local PPS = 40 -- pixels por stud nas placas
+
+function Cena3D.raiz()
+	local pasta = workspace:FindFirstChild(Config.PastaWorkspace)
+	if not pasta then
+		pasta = Instance.new("Folder")
+		pasta.Name = Config.PastaWorkspace
+		pasta:SetAttribute("OlhoDeAnimador", true)
+		pasta.Parent = workspace
+	end
+	return pasta
+end
+
+function Cena3D.pasta(nome)
+	local raiz = Cena3D.raiz()
+	local pasta = raiz:FindFirstChild(nome)
+	if not pasta then
+		pasta = Instance.new("Folder")
+		pasta.Name = nome
+		pasta.Parent = raiz
+	end
+	return pasta
+end
+
+-- Apaga uma subpasta (ou tudo, sem argumento)
+function Cena3D.apagar(nome)
+	local raiz = workspace:FindFirstChild(Config.PastaWorkspace)
+	if not raiz then
+		return
+	end
+	if nome then
+		local p = raiz:FindFirstChild(nome)
+		if p then
+			p:Destroy()
+		end
+	else
+		raiz:Destroy()
+	end
+end
+
+-- Tamanho de letra que cabe na placa (sem quebrar linha)
+local function medirTexto(texto, larguraPx, alturaPx)
+	local linhas, maior = 0, 1
+	for linha in string.gmatch(texto .. "\n", "(.-)\n") do
+		linhas = linhas + 1
+		maior = math.max(maior, utf8.len(linha) or #linha)
+	end
+	linhas = math.max(linhas, 1)
+	return math.max(8, math.floor(math.min(alturaPx / (linhas * 1.25), larguraPx / (maior * 0.6))))
+end
+Cena3D.medirTexto = medirTexto
+
+local function peca(parent, props, classe)
+	local p = Instance.new(classe or "Part")
+	p.Anchored = true
+	p.CanCollide = false
+	p.CanTouch = false
+	p.CanQuery = false
+	p.CastShadow = false
+	p.Locked = true
+	p.TopSurface = Enum.SurfaceType.Smooth
+	p.BottomSurface = Enum.SurfaceType.Smooth
+	for k, v in pairs(props) do
+		p[k] = v
+	end
+	p.Parent = parent
+	return p
+end
+Cena3D.peca = peca
+
+function Cena3D.bola(parent, pos, raio, cor)
+	return peca(parent, {
+		Name = "Ponto",
+		Shape = Enum.PartType.Ball,
+		Material = Enum.Material.Neon,
+		Color = cor,
+		Size = Vector3.one * raio * 2,
+		CFrame = CFrame.new(pos),
+	})
+end
+
+function Cena3D.linha(parent, a, b, espessura, cor)
+	local d = (b - a).Magnitude
+	if d < 1e-3 then
+		return nil
+	end
+	return peca(parent, {
+		Name = "Linha",
+		Material = Enum.Material.Neon,
+		Color = cor,
+		Size = Vector3.new(espessura, espessura, d),
+		CFrame = CFrame.lookAt((a + b) / 2, b),
+	})
+end
+
+function Cena3D.ladrilho(parent, cf, tamanho, cor)
+	return peca(parent, {
+		Name = "Piso",
+		Material = Enum.Material.SmoothPlastic,
+		Color = cor,
+		Size = Vector3.new(tamanho, 0.2, tamanho),
+		CFrame = cf,
+	})
+end
+
+-- Superfície com interface nas duas faces (frente e costas)
+local function superficies(parte, construir)
+	for _, face in ipairs({ Enum.NormalId.Front, Enum.NormalId.Back }) do
+		local sg = Instance.new("SurfaceGui")
+		sg.Name = "Face" .. face.Name
+		sg.Face = face
+		sg.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
+		sg.PixelsPerStud = PPS
+		sg.LightInfluence = 0
+		sg.Adornee = parte
+		sg.Parent = parte
+		construir(sg)
+	end
+end
+Cena3D.superficies = superficies
+
+--[[
+	Placa com texto, virada para a frente do rig (e legível de costas também).
+	cf: posição/rotação do centro da placa.
+]]
+function Cena3D.placa(parent, cf, largura, altura, texto, corFundo, corTexto, nome)
+	local parte = peca(parent, {
+		Name = nome or "Placa",
+		Material = Enum.Material.SmoothPlastic,
+		Color = corFundo or Config.Cores.Placa,
+		Size = Vector3.new(largura, altura, 0.05),
+		CFrame = cf,
+	})
+	local tamanhoTexto = medirTexto(texto, largura * PPS - 8, altura * PPS - 4)
+	superficies(parte, function(sg)
+		local fundo = Instance.new("Frame")
+		fundo.Size = UDim2.fromScale(1, 1)
+		fundo.BackgroundColor3 = corFundo or Config.Cores.Placa
+		fundo.BorderSizePixel = 0
+		fundo.Parent = sg
+		local label = Instance.new("TextLabel")
+		label.Name = "Texto"
+		label.BackgroundTransparency = 1
+		label.Size = UDim2.new(1, -8, 1, -4)
+		label.Position = UDim2.fromOffset(4, 2)
+		label.Font = Enum.Font.GothamBold
+		label.TextSize = tamanhoTexto
+		label.TextColor3 = corTexto or Config.Cores.TextoClaro
+		label.Text = texto
+		label.TextWrapped = true
+		label.Parent = fundo
+	end)
+	return parte
+end
+
+-- Troca o texto (e, se quiser, as cores) de uma placa
+function Cena3D.mudarTexto(placa, texto, corFundo, corTexto)
+	if not placa then
+		return
+	end
+	local tamanho = medirTexto(texto, placa.Size.X * PPS - 8, placa.Size.Y * PPS - 4)
+	if corFundo then
+		placa.Color = corFundo
+	end
+	for _, sg in ipairs(placa:GetChildren()) do
+		if sg:IsA("SurfaceGui") then
+			local label = sg:FindFirstChild("Texto", true)
+			if label then
+				label.Text = texto
+				label.TextSize = tamanho
+				if corTexto then
+					label.TextColor3 = corTexto
+				end
+				if corFundo and label.Parent:IsA("Frame") then
+					label.Parent.BackgroundColor3 = corFundo
+				end
+			end
+		end
+	end
+end
+
+---------------------------------------------------------------------------
+-- Desenho de gráfico em uma interface (usado em 3D e no painel)
+---------------------------------------------------------------------------
+-- Linha 2D entre dois pontos (em pixels) dentro de um Frame
+function Cena3D.linha2D(parent, x1, y1, x2, y2, espessura, cor, z)
+	local dx, dy = x2 - x1, y2 - y1
+	local comp = math.sqrt(dx * dx + dy * dy)
+	local f = Instance.new("Frame")
+	f.BorderSizePixel = 0
+	f.BackgroundColor3 = cor
+	f.AnchorPoint = Vector2.new(0.5, 0.5)
+	f.Size = UDim2.fromOffset(math.max(1, comp + 1), espessura)
+	f.Position = UDim2.fromOffset((x1 + x2) / 2, (y1 + y2) / 2)
+	f.Rotation = math.deg(math.atan2(dy, dx))
+	f.ZIndex = z or 2
+	f.Parent = parent
+	return f
+end
+
+function Cena3D.texto2D(parent, x, y, w, h, texto, cor, tamanho, alinhar)
+	local l = Instance.new("TextLabel")
+	l.BackgroundTransparency = 1
+	l.Position = UDim2.fromOffset(x, y)
+	l.Size = UDim2.fromOffset(w, h)
+	l.Font = Enum.Font.GothamBold
+	l.TextSize = tamanho or 14
+	l.TextColor3 = cor or Config.Cores.TextoClaro
+	l.Text = texto
+	l.TextXAlignment = alinhar or Enum.TextXAlignment.Left
+	l.ZIndex = 3
+	l.Parent = parent
+	return l
+end
+
+--[[
+	Desenha o gráfico de velocidade dentro de `alvo` (Frame/SurfaceGui) com
+	largura W e altura H em pixels.
+	dados = Velocidade.calcular(...)
+]]
+function Cena3D.desenharGrafico(alvo, dados, W, H, tamanhoTexto)
+	tamanhoTexto = tamanhoTexto or 14
+	local fundo = Instance.new("Frame")
+	fundo.Name = "Grafico"
+	fundo.Size = UDim2.fromOffset(W, H)
+	fundo.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+	fundo.BorderSizePixel = 0
+	fundo.Parent = alvo
+
+	local margemE, margemD, margemC, margemB = tamanhoTexto * 3, tamanhoTexto, tamanhoTexto * 2.2, tamanhoTexto * 2.2
+	local gw, gh = W - margemE - margemD, H - margemC - margemB
+	local n = dados.n
+	local maxV = 1
+	for _, m in ipairs(dados.membros) do
+		maxV = math.max(maxV, m.max)
+	end
+	maxV = math.ceil(maxV / 5) * 5
+
+	local function px(q)
+		return margemE + (n > 0 and (q / n) * gw or 0)
+	end
+	local function py(v)
+		return margemC + gh - (v / maxV) * gh
+	end
+
+	-- eixos e grade
+	Cena3D.linha2D(fundo, margemE, margemC + gh, margemE + gw, margemC + gh, 2, Color3.fromRGB(200, 200, 200))
+	Cena3D.linha2D(fundo, margemE, margemC, margemE, margemC + gh, 2, Color3.fromRGB(200, 200, 200))
+	for i = 1, 4 do
+		local v = maxV * i / 4
+		Cena3D.linha2D(fundo, margemE, py(v), margemE + gw, py(v), 1, Color3.fromRGB(60, 60, 70), 1)
+		Cena3D.texto2D(fundo, 0, py(v) - tamanhoTexto / 2, margemE - 4, tamanhoTexto, tostring(math.floor(v)), nil, tamanhoTexto * 0.8, Enum.TextXAlignment.Right)
+	end
+	local passoQ = math.max(1, math.floor(n / 6 / 5 + 0.5) * 5)
+	for q = 0, n, passoQ do
+		Cena3D.texto2D(fundo, px(q) - 20, margemC + gh + 2, 40, tamanhoTexto, "Q" .. q, nil, tamanhoTexto * 0.8, Enum.TextXAlignment.Center)
+	end
+
+	-- quadro de impacto
+	if dados.impacto then
+		local x = px(dados.impacto)
+		Cena3D.linha2D(fundo, x, margemC, x, margemC + gh, 3, Config.Cores.Impacto, 4)
+		Cena3D.texto2D(fundo, x + 4, margemC, 160, tamanhoTexto, "IMPACTO Q" .. dados.impacto, Config.Cores.Impacto, tamanhoTexto)
+	end
+
+	-- curvas de cada membro
+	for _, m in ipairs(dados.membros) do
+		local vel = m.vel
+		local passo = math.max(1, math.floor(#vel / 90))
+		local ultimoX, ultimoY
+		for i = 1, #vel, passo do
+			local x, y = px(i - 1), py(vel[i])
+			if ultimoX then
+				Cena3D.linha2D(fundo, ultimoX, ultimoY, x, y, 2, m.cor, 3)
+			end
+			ultimoX, ultimoY = x, y
+		end
+	end
+
+	-- título e legenda
+	Cena3D.texto2D(fundo, margemE, 2, gw, tamanhoTexto, "Velocidade (studs/s) por quadro — " .. (dados.nome or ""), nil, tamanhoTexto)
+	local x = margemE
+	for _, m in ipairs(dados.membros) do
+		local largura = (#m.nome + 2) * tamanhoTexto * 0.55
+		Cena3D.linha2D(fundo, x, H - tamanhoTexto * 0.6, x + tamanhoTexto, H - tamanhoTexto * 0.6, 4, m.cor, 3)
+		Cena3D.texto2D(fundo, x + tamanhoTexto * 1.2, H - tamanhoTexto * 1.15, largura, tamanhoTexto, m.nome, m.cor, tamanhoTexto * 0.85)
+		x = x + tamanhoTexto * 1.4 + largura
+	end
+	return fundo
+end
+
+return Cena3D
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX00000007"><Properties><string name="Name">Quadros</string><ProtectedString name="Source"><![CDATA[--[[
+	Olho de Animador — 1. Mostrar quadros
+
+	Clona o rig em fileiras no Workspace, uma cópia por quadro, com o número
+	e o tempo numa placa em cima.
+	  • Keyframe  → cópia AMARELA (placa e piso amarelos, escrito "KEY")
+	  • Quadro do meio → cópia CINZA
+	No máximo Config.MaxCopias (24) cópias por vez.
+
+	ctx = { rig, esq, clip, fps }
+]]
+
+local Config = require(script.Parent.Config)
+local Util = require(script.Parent.Util)
+local Leitor = require(script.Parent.Leitor)
+local Esqueleto = require(script.Parent.Esqueleto)
+local Cena3D = require(script.Parent.Cena3D)
+
+local Quadros = {}
+
+--[[
+	opcoes: de (quadro inicial), ate (quadro final), passo (de quantos em quantos)
+	Retorna a lista de quadros mostrados: { {quadro, tempo, keyframe} }
+]]
+function Quadros.mostrar(ctx, opcoes)
+	opcoes = opcoes or {}
+	local fps = ctx.fps or Config.FPS
+	local total = Leitor.totalQuadros(ctx.clip, fps)
+	local de = Util.clamp(math.floor(opcoes.de or 0), 0, total)
+	local ate = Util.clamp(math.floor(opcoes.ate or total), de, total)
+	local passo = math.max(1, math.floor(opcoes.passo or 1))
+
+	local lista = {}
+	for q = de, ate, passo do
+		table.insert(lista, q)
+	end
+	local cortados = 0
+	if #lista > Config.MaxCopias then
+		cortados = #lista - Config.MaxCopias
+		while #lista > Config.MaxCopias do
+			table.remove(lista)
+		end
+	end
+
+	Cena3D.apagar("Quadros")
+	local pasta = Cena3D.pasta("Quadros")
+	local esq = ctx.esq
+	local rot = esq.base - esq.base.Position
+	local resultado = {}
+
+	-- título (à esquerda da primeira cópia)
+	local porFileira = Config.CopiasPorFileira
+	local centroTitulo = Esqueleto.raizEm(esq, Vector3.new(-(Config.LadoQuadros - Config.EspacoCopia * 0.84), 0.5, 0))
+	Cena3D.placa(
+		pasta,
+		CFrame.new(centroTitulo.Position) * rot,
+		3.6,
+		3.2,
+		string.format("%s\nQ%d a Q%d\na cada %d\n%d cópias", ctx.clip.nome, de, lista[#lista] or de, passo, #lista),
+		Config.Cores.Placa,
+		Config.Cores.TextoClaro,
+		"Titulo"
+	)
+
+	for i, q in ipairs(lista) do
+		local coluna = (i - 1) % porFileira
+		local fileira = math.floor((i - 1) / porFileira)
+		local desloc = Vector3.new(
+			-(Config.LadoQuadros + coluna * Config.EspacoCopia), -- lado esquerdo do rig = sua direita
+			fileira * Config.AlturaFileira,
+			fileira * Config.EspacoFileira -- +Z = para trás do rig
+		)
+		local raizCF = Esqueleto.raizEm(esq, desloc)
+		local t = Util.tempo(q, fps)
+		local key = Leitor.ehKeyframe(ctx.clip, q, fps)
+		local cor = key and Config.Cores.Keyframe or Config.Cores.Meio
+
+		local copia = Esqueleto.copiaEstatica(esq, pasta, string.format("Q%03d", q))
+		local pose = Leitor.poseEm(ctx.clip, t)
+		local mundo = Esqueleto.posar(copia, esq, pose, raizCF)
+		Esqueleto.colorir(copia, cor)
+		copia.modelo:SetAttribute("Quadro", q)
+		copia.modelo:SetAttribute("Tempo", t)
+		copia.modelo:SetAttribute("Keyframe", key)
+
+		-- placa com número e tempo em cima da cabeça
+		local topo = Esqueleto.topo(mundo, esq)
+		local pos = raizCF.Position
+		Cena3D.placa(
+			copia.modelo,
+			CFrame.new(pos.X, topo + 0.9, pos.Z) * rot,
+			3.2,
+			1.3,
+			string.format("%sQ%d\n%.3fs", key and "KEY " or "", q, t),
+			cor,
+			key and Config.Cores.TextoEscuro or Config.Cores.TextoClaro,
+			"Rotulo"
+		)
+		-- piso colorido embaixo dos pés
+		local pe = math.huge
+		for _, cf in pairs(mundo) do
+			pe = math.min(pe, cf.Position.Y)
+		end
+		Cena3D.ladrilho(copia.modelo, CFrame.new(pos.X, pe - 1.1, pos.Z) * rot, Config.EspacoCopia - 0.6, cor)
+
+		table.insert(resultado, { quadro = q, tempo = t, keyframe = key })
+	end
+
+	local nomes = {}
+	for _, r in ipairs(resultado) do
+		table.insert(nomes, (r.keyframe and "[KEY]" or "") .. "Q" .. r.quadro)
+	end
+	print(string.format("[Olho de Animador] Quadros: %s", table.concat(nomes, " ")))
+	if cortados > 0 then
+		warn(string.format("[Olho de Animador] Limite de %d cópias: %d quadro(s) não mostrados. Aumente o passo ou diminua o intervalo.", Config.MaxCopias, cortados))
+	end
+	return resultado
+end
+
+function Quadros.apagar()
+	Cena3D.apagar("Quadros")
+end
+
+return Quadros
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX00000008"><Properties><string name="Name">Player</string><ProtectedString name="Source"><![CDATA[--[[
+	Olho de Animador — 2. Player
+
+	Um boneco de prévia (ao lado do rig; olhando de frente, à sua esquerda) toca a animação:
+	play, pause, quadro anterior/próximo e velocidade 1x, 0.5x, 0.25x, 0.1x.
+	Uma placa em cima mostra o quadro, o tempo e a velocidade.
+
+	Outras funções (fantasma, comparação, painel) podem "ouvir" o player
+	com Player.aoMudar(funcao).
+]]
+
+local RunService = game:GetService("RunService")
+
+local Config = require(script.Parent.Config)
+local Util = require(script.Parent.Util)
+local Leitor = require(script.Parent.Leitor)
+local Esqueleto = require(script.Parent.Esqueleto)
+local Cena3D = require(script.Parent.Cena3D)
+
+local Player = {}
+
+Player.VELOCIDADES = { 1, 0.5, 0.25, 0.1 }
+
+local estado = {
+	ctx = nil,
+	tempo = 0,
+	tocando = false,
+	velocidade = 1,
+	copia = nil,
+	placa = nil,
+	conexao = nil,
+	ouvintes = {},
+}
+
+local function fps()
+	return estado.ctx and estado.ctx.fps or Config.FPS
+end
+
+local function raizPrevia(ctx)
+	return Esqueleto.raizEm(ctx.esq, Vector3.new(Config.LadoPrevia, 0, 0))
+end
+Player.raizPrevia = raizPrevia
+
+local function atualizar()
+	local ctx = estado.ctx
+	if not ctx or not estado.copia or not estado.copia.modelo.Parent then
+		return
+	end
+	local pose = Leitor.poseEm(ctx.clip, estado.tempo)
+	local raizCF = raizPrevia(ctx)
+	local mundo = Esqueleto.posar(estado.copia, ctx.esq, pose, raizCF)
+	local q = Player.quadro()
+	local total = Leitor.totalQuadros(ctx.clip, fps())
+	local key = Leitor.ehKeyframe(ctx.clip, q, fps())
+	if estado.placa then
+		local topo = Esqueleto.topo(mundo, ctx.esq)
+		local rot = ctx.esq.base - ctx.esq.base.Position
+		estado.placa.CFrame = CFrame.new(raizCF.Position.X, topo + 1.2, raizCF.Position.Z) * rot
+		Cena3D.mudarTexto(
+			estado.placa,
+			string.format("%sQ%d / %d\n%.3fs  %sx  %s", key and "KEY " or "", q, total, estado.tempo, tostring(estado.velocidade), estado.tocando and "tocando" or "pausado"),
+			key and Config.Cores.Keyframe or Config.Cores.Placa,
+			key and Config.Cores.TextoEscuro or Config.Cores.TextoClaro
+		)
+	end
+	for _, f in ipairs(estado.ouvintes) do
+		task.spawn(f, estado.tempo, q)
+	end
+end
+
+function Player.iniciar(ctx)
+	Player.parar()
+	estado.ctx = ctx
+	estado.tempo = 0
+	local pasta = Cena3D.pasta("Previa")
+	estado.copia = Esqueleto.copiaEstatica(ctx.esq, pasta, "Previa_" .. ctx.clip.nome)
+	estado.placa = Cena3D.placa(pasta, CFrame.new(), 5, 1.4, "", Config.Cores.Placa, Config.Cores.TextoClaro, "PlacaPlayer")
+	atualizar()
+	return estado
+end
+
+function Player.ativo()
+	return estado.ctx ~= nil and estado.copia ~= nil and estado.copia.modelo.Parent ~= nil
+end
+
+function Player.contexto()
+	return estado.ctx
+end
+
+function Player.copia()
+	return estado.copia
+end
+
+function Player.quadro()
+	return Util.quadro(estado.tempo, fps())
+end
+
+function Player.tempo()
+	return estado.tempo
+end
+
+function Player.tocando()
+	return estado.tocando
+end
+
+function Player.velocidadeAtual()
+	return estado.velocidade
+end
+
+function Player.irParaTempo(t)
+	if not estado.ctx then
+		return
+	end
+	local dur = estado.ctx.clip.duracao
+	if dur <= 0 then
+		estado.tempo = 0
+	else
+		estado.tempo = Util.clamp(t, 0, dur)
+	end
+	atualizar()
+end
+
+function Player.irPara(q)
+	Player.irParaTempo(Util.tempo(q, fps()))
+end
+
+function Player.proximo()
+	Player.pause()
+	local total = estado.ctx and Leitor.totalQuadros(estado.ctx.clip, fps()) or 0
+	local q = Player.quadro() + 1
+	if q > total then
+		q = 0
+	end
+	Player.irPara(q)
+end
+
+function Player.anterior()
+	Player.pause()
+	local total = estado.ctx and Leitor.totalQuadros(estado.ctx.clip, fps()) or 0
+	local q = Player.quadro() - 1
+	if q < 0 then
+		q = total
+	end
+	Player.irPara(q)
+end
+
+function Player.definirVelocidade(v)
+	estado.velocidade = v
+	atualizar()
+end
+
+function Player.play()
+	if not estado.ctx or estado.tocando then
+		return
+	end
+	estado.tocando = true
+	estado.conexao = RunService.Heartbeat:Connect(function(dt)
+		local dur = estado.ctx and estado.ctx.clip.duracao or 0
+		if dur <= 0 then
+			return
+		end
+		local t = estado.tempo + dt * estado.velocidade
+		if t > dur then
+			t = t % dur
+		end
+		estado.tempo = t
+		atualizar()
+	end)
+	atualizar()
+end
+
+function Player.pause()
+	estado.tocando = false
+	if estado.conexao then
+		estado.conexao:Disconnect()
+		estado.conexao = nil
+	end
+	-- encaixa no quadro exato
+	if estado.ctx then
+		estado.tempo = Util.tempo(Player.quadro(), fps())
+		if estado.tempo > estado.ctx.clip.duracao then
+			estado.tempo = estado.ctx.clip.duracao
+		end
+		atualizar()
+	end
+end
+
+function Player.alternar()
+	if estado.tocando then
+		Player.pause()
+	else
+		Player.play()
+	end
+end
+
+-- Atualiza a prévia (por exemplo depois de mudar uma curva)
+function Player.redesenhar()
+	atualizar()
+end
+
+function Player.aoMudar(funcao)
+	table.insert(estado.ouvintes, funcao)
+	return function()
+		for i, f in ipairs(estado.ouvintes) do
+			if f == funcao then
+				table.remove(estado.ouvintes, i)
+				break
+			end
+		end
+	end
+end
+
+function Player.parar()
+	if estado.conexao then
+		estado.conexao:Disconnect()
+		estado.conexao = nil
+	end
+	estado.tocando = false
+	if estado.copia and estado.copia.modelo then
+		estado.copia.modelo:Destroy()
+	end
+	if estado.placa then
+		estado.placa:Destroy()
+	end
+	estado.copia = nil
+	estado.placa = nil
+	estado.ctx = nil
+	estado.tempo = 0
+end
+
+return Player
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX00000009"><Properties><string name="Name">Curvas</string><ProtectedString name="Source"><![CDATA[--[[
+	Olho de Animador — 3. Curvas estilo CapCut
+
+	Muda como a animação acelera entre dois keyframes (um "trecho") usando
+	uma Bezier cúbica com 2 pontos: (x1, y1) e (x2, y2).
+	  x = tempo do trecho (0 a 1)   y = quanto do movimento já aconteceu
+	y pode passar de 1 (passa do ponto e volta).
+
+	Os ajustes ficam só na cópia de trabalho (clip.curvas). A original nunca
+	muda. "Salvar" grava uma NOVA KeyframeSequence a 60 quadros por segundo
+	(um keyframe linear por quadro), que funciona em qualquer lugar.
+]]
+
+local ServerStorage = game:GetService("ServerStorage")
+
+local Config = require(script.Parent.Config)
+local Util = require(script.Parent.Util)
+local Leitor = require(script.Parent.Leitor)
+local Esqueleto = require(script.Parent.Esqueleto)
+local Cena3D = require(script.Parent.Cena3D)
+
+local Curvas = {}
+
+Curvas.PRONTAS = Config.CurvasProntas
+
+function Curvas.pronta(id)
+	for _, c in ipairs(Config.CurvasProntas) do
+		if c.id == id or c.nome == id then
+			return { c.pontos[1], c.pontos[2], c.pontos[3], c.pontos[4] }, c.nome
+		end
+	end
+	return nil
+end
+
+-- Lista de trechos: entre o keyframe i e o i+1
+function Curvas.trechos(clip)
+	local lista = {}
+	for i = 1, #clip.chaves - 1 do
+		local t0, t1 = clip.chaves[i], clip.chaves[i + 1]
+		table.insert(lista, {
+			indice = i,
+			t0 = t0,
+			t1 = t1,
+			texto = string.format("K%d→K%d (Q%d–Q%d)", i, i + 1, Util.quadro(t0), Util.quadro(t1)),
+		})
+	end
+	return lista
+end
+
+function Curvas.partes(clip)
+	local lista = {}
+	for nome in pairs(clip.partes) do
+		table.insert(lista, nome)
+	end
+	table.sort(lista)
+	return lista
+end
+
+local function normalizar(pontos)
+	assert(type(pontos) == "table" and #pontos >= 4, "Olho de Animador: a curva precisa de 4 números {x1, y1, x2, y2}")
+	return {
+		Util.clamp(tonumber(pontos[1]) or 0, 0, 1),
+		Util.clamp(tonumber(pontos[2]) or 0, -1, 2),
+		Util.clamp(tonumber(pontos[3]) or 1, 0, 1),
+		Util.clamp(tonumber(pontos[4]) or 1, -1, 2),
+	}
+end
+
+--[[
+	Aplica uma curva.
+	trecho: número do trecho (1 = entre K1 e K2)
+	parte: nome da parte (ex.: "Right Arm") ou "*" para o corpo todo
+	pontos: {x1, y1, x2, y2} ou o id de uma curva pronta ("suave", "estalo"...)
+]]
+function Curvas.aplicar(clip, trecho, parte, pontos)
+	if type(pontos) == "string" then
+		local p = Curvas.pronta(pontos)
+		assert(p, "Olho de Animador: curva pronta desconhecida: " .. pontos)
+		pontos = p
+	end
+	pontos = normalizar(pontos)
+	parte = parte or "*"
+	assert(clip.chaves[trecho] and clip.chaves[trecho + 1], "Olho de Animador: trecho inválido")
+	for i = #clip.curvas, 1, -1 do
+		local c = clip.curvas[i]
+		if c.trecho == trecho and (c.parte == parte or parte == "*") then
+			table.remove(clip.curvas, i)
+		end
+	end
+	table.insert(clip.curvas, { trecho = trecho, parte = parte, pontos = pontos })
+	print(string.format(
+		"[Olho de Animador] Curva (%.2f, %.2f, %.2f, %.2f) aplicada no trecho K%d→K%d em %s (só na cópia de trabalho)",
+		pontos[1], pontos[2], pontos[3], pontos[4], trecho, trecho + 1, parte == "*" and "corpo todo" or parte
+	))
+	return pontos
+end
+
+function Curvas.remover(clip, trecho, parte)
+	for i = #clip.curvas, 1, -1 do
+		local c = clip.curvas[i]
+		if c.trecho == trecho and (parte == nil or c.parte == parte) then
+			table.remove(clip.curvas, i)
+		end
+	end
+end
+
+function Curvas.listar(clip)
+	local linhas = {}
+	for _, c in ipairs(clip.curvas) do
+		table.insert(linhas, string.format("K%d→K%d %s: (%.2f, %.2f, %.2f, %.2f)", c.trecho, c.trecho + 1, c.parte == "*" and "corpo todo" or c.parte, c.pontos[1], c.pontos[2], c.pontos[3], c.pontos[4]))
+	end
+	return linhas
+end
+
+---------------------------------------------------------------------------
+-- Salvar em 60 quadros por segundo
+---------------------------------------------------------------------------
+local function pastaDoRig(nomeRig)
+	local saves = ServerStorage:FindFirstChild("RBX_ANIMSAVES")
+	if not saves then
+		saves = Instance.new("Model")
+		saves.Name = "RBX_ANIMSAVES"
+		saves.Parent = ServerStorage
+	end
+	local pasta = saves:FindFirstChild(nomeRig)
+	if not pasta then
+		pasta = Instance.new("Model")
+		pasta.Name = nomeRig
+		pasta.Parent = saves
+	end
+	return pasta
+end
+
+--[[
+	Grava o resultado (com as curvas) como uma NOVA KeyframeSequence em
+	ServerStorage.RBX_ANIMSAVES.<rig>, com um keyframe por quadro (60 fps).
+	Retorna a nova KeyframeSequence.
+]]
+function Curvas.salvar(ctx, nome)
+	local clip, esq = ctx.clip, ctx.esq
+	local fps = Config.FPSSaida
+	local ks = Instance.new("KeyframeSequence")
+	ks.Name = nome or (clip.nome .. Config.SufixoSalvo)
+	pcall(function()
+		ks.Loop = clip.loop == true
+	end)
+	pcall(function()
+		if clip.prioridade then
+			ks.Priority = clip.prioridade
+		end
+	end)
+
+	-- hierarquia de poses igual à do esqueleto
+	local filhosDe = {}
+	for _, j in ipairs(esq.juntas) do
+		filhosDe[j.p0] = filhosDe[j.p0] or {}
+		table.insert(filhosDe[j.p0], j.p1)
+	end
+
+	local total = math.max(1, math.ceil(clip.duracao * fps - 1e-6))
+	for q = 0, total do
+		local t = math.min(q / fps, clip.duracao)
+		local pose = Leitor.poseEm(clip, t)
+		local kf = Instance.new("Keyframe")
+		kf.Time = t
+		local function criar(nomeParte, parent)
+			local p = Instance.new("Pose")
+			p.Name = nomeParte
+			p.CFrame = pose[nomeParte] or CFrame.identity
+			p.EasingStyle = Enum.PoseEasingStyle.Linear
+			p.EasingDirection = Enum.PoseEasingDirection.In
+			p.Weight = (pose[nomeParte] ~= nil) and 1 or 0
+			p.Parent = parent
+			for _, filho in ipairs(filhosDe[nomeParte] or {}) do
+				criar(filho, p)
+			end
+		end
+		criar(esq.raiz, kf)
+		kf.Parent = ks
+	end
+
+	-- marcadores da original
+	for _, m in ipairs(clip.marcadores) do
+		local alvoQ = Util.round(m.tempo * fps)
+		for _, kf in ipairs(ks:GetChildren()) do
+			if kf:IsA("Keyframe") and Util.round(kf.Time * fps) == alvoQ then
+				local ok = pcall(function()
+					local marker = Instance.new("KeyframeMarker")
+					marker.Name = m.nome
+					marker.Value = m.valor or ""
+					kf:AddMarker(marker)
+				end)
+				if not ok then
+					kf.Name = m.nome
+				end
+				break
+			end
+		end
+	end
+
+	ks:SetAttribute("OlhoDeAnimador_Origem", clip.origem and clip.origem:GetFullName() or clip.nome)
+	ks:SetAttribute("OlhoDeAnimador_Curvas", table.concat(Curvas.listar(clip), " | "))
+	ks.Parent = pastaDoRig(esq.rig.Name)
+	print(string.format("[Olho de Animador] Salvo: %s (%d keyframes, %d fps). A original não foi mudada.", ks:GetFullName(), total + 1, fps))
+	return ks
+end
+
+---------------------------------------------------------------------------
+-- Desenho 3D da curva (para a IA ver nos prints)
+---------------------------------------------------------------------------
+function Curvas.desenhar3D(ctx, pontos, legenda)
+	Cena3D.apagar("Curva")
+	local pasta = Cena3D.pasta("Curva")
+	local esq = ctx.esq
+	local rot = esq.base - esq.base.Position
+	local centro = Esqueleto.raizEm(esq, Vector3.new(Config.LadoComparar + 7, 2, 0)).Position
+	local W, H = 6, 6.5
+	local placa = Cena3D.peca(pasta, {
+		Name = "QuadroCurva",
+		Material = Enum.Material.SmoothPlastic,
+		Color = Color3.fromRGB(18, 18, 22),
+		Size = Vector3.new(W, H, 0.05),
+		CFrame = CFrame.new(centro) * rot,
+	})
+	Cena3D.superficies(placa, function(sg)
+		local pw, ph = W * 40, H * 40
+		local fundo = Instance.new("Frame")
+		fundo.Size = UDim2.fromScale(1, 1)
+		fundo.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+		fundo.BorderSizePixel = 0
+		fundo.Parent = sg
+		local m = 24
+		local gw, gh = pw - 2 * m, ph - 2 * m - 30
+		-- y de -0.5 a 1.5 para caber "passa do ponto"
+		local function px(x)
+			return m + x * gw
+		end
+		local function py(y)
+			return m + 30 + gh - ((y + 0.5) / 2) * gh
+		end
+		Cena3D.texto2D(fundo, m, 4, gw, 24, legenda or "Curva", nil, 18)
+		Cena3D.linha2D(fundo, px(0), py(0), px(1), py(0), 2, Color3.fromRGB(120, 120, 130))
+		Cena3D.linha2D(fundo, px(0), py(1), px(1), py(1), 1, Color3.fromRGB(80, 80, 90))
+		Cena3D.linha2D(fundo, px(0), py(-0.5), px(0), py(1.5), 2, Color3.fromRGB(120, 120, 130))
+		Cena3D.linha2D(fundo, px(0), py(0), px(pontos[1]), py(pontos[2]), 2, Config.Cores.Ponto1)
+		Cena3D.linha2D(fundo, px(1), py(1), px(pontos[3]), py(pontos[4]), 2, Config.Cores.Ponto2)
+		local ax, ay
+		for i = 0, 40 do
+			local x = i / 40
+			local y = Util.bezier(pontos[1], pontos[2], pontos[3], pontos[4], x)
+			if ax then
+				Cena3D.linha2D(fundo, px(ax), py(ay), px(x), py(y), 4, Config.Cores.Curva)
+			end
+			ax, ay = x, y
+		end
+		for i, cor in ipairs({ Config.Cores.Ponto1, Config.Cores.Ponto2 }) do
+			local d = Instance.new("Frame")
+			d.AnchorPoint = Vector2.new(0.5, 0.5)
+			d.Size = UDim2.fromOffset(16, 16)
+			d.Position = UDim2.fromOffset(px(pontos[i * 2 - 1]), py(pontos[i * 2]))
+			d.BackgroundColor3 = cor
+			d.BorderSizePixel = 0
+			d.ZIndex = 5
+			local c = Instance.new("UICorner")
+			c.CornerRadius = UDim.new(0.5, 0)
+			c.Parent = d
+			d.Parent = fundo
+		end
+		Cena3D.texto2D(fundo, m, ph - 26, gw, 22, string.format("(%.2f, %.2f)  (%.2f, %.2f)", pontos[1], pontos[2], pontos[3], pontos[4]), nil, 16)
+	end)
+	return placa
+end
+
+return Curvas
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX0000000A"><Properties><string name="Name">Rastro</string><ProtectedString name="Source"><![CDATA[--[[
+	Olho de Animador — 4. Rastro
+
+	Desenha em 3D o caminho das mãos, pés e cabeça, com um ponto por quadro,
+	no boneco de prévia (o boneco do player).
+	  Pontos LONGE um do outro = membro RÁPIDO
+	  Pontos PERTO um do outro = membro LENTO
+	Pontos de keyframe são maiores. O quadro de impacto ganha um ponto vermelho.
+]]
+
+local Config = require(script.Parent.Config)
+local Util = require(script.Parent.Util)
+local Leitor = require(script.Parent.Leitor)
+local Esqueleto = require(script.Parent.Esqueleto)
+local Cena3D = require(script.Parent.Cena3D)
+local Velocidade = require(script.Parent.Velocidade)
+
+local Rastro = {}
+
+local MEMBROS_RASTRO = { MaoDireita = true, MaoEsquerda = true, PeDireito = true, PeEsquerdo = true, Cabeca = true }
+
+function Rastro.mostrar(ctx, dados)
+	dados = dados or Velocidade.calcular(ctx)
+	Cena3D.apagar("Rastro")
+	local pasta = Cena3D.pasta("Rastro")
+	local esq = ctx.esq
+	local fps = dados.fps
+	local raizPrevia = Esqueleto.raizEm(esq, Vector3.new(Config.LadoPrevia, 0, 0))
+	local mover = raizPrevia * esq.raizCF:Inverse()
+	local n = dados.n
+	local passo = math.max(1, math.ceil((n + 1) / Config.MaxPontosRastro))
+	local linhas = { string.format("[Olho de Animador] Rastro — %s (1 ponto a cada %d quadro(s))", ctx.clip.nome, passo) }
+
+	for _, m in ipairs(dados.membros) do
+		if MEMBROS_RASTRO[m.id] then
+			local anterior
+			local comprimento, maiorPasso, qMaior = 0, 0, 0
+			for q = 0, n, passo do
+				local p = m.pos[q + 1]
+				if p then
+					local w = mover * p
+					local key = Leitor.ehKeyframe(ctx.clip, q, fps)
+					local ponto = Cena3D.bola(pasta, w, key and 0.2 or 0.11, m.cor)
+					ponto.Name = m.id .. "_Q" .. q
+					if anterior then
+						Cena3D.linha(pasta, anterior, w, 0.05, m.cor)
+						local d = (w - anterior).Magnitude
+						comprimento = comprimento + d
+						if d > maiorPasso then
+							maiorPasso, qMaior = d, q
+						end
+					end
+					anterior = w
+				end
+			end
+			table.insert(linhas, string.format("  %s caminho %5.2f studs | maior distância entre pontos %.2f no Q%d (mais rápido)", Util.pad(m.nome, 13), comprimento, maiorPasso, qMaior))
+		end
+	end
+
+	if dados.impacto and dados.principal then
+		local p = dados.principal.pos[dados.impacto + 1]
+		if p then
+			local w = mover * p
+			Cena3D.bola(pasta, w, 0.32, Config.Cores.Impacto).Name = "Impacto_Q" .. dados.impacto
+			local rot = esq.base - esq.base.Position
+			Cena3D.placa(pasta, CFrame.new(w + Vector3.new(0, 1.1, 0)) * rot, 2.6, 0.7, "IMPACTO Q" .. dados.impacto, Config.Cores.Impacto, Config.Cores.TextoClaro, "PlacaImpacto")
+		end
+	end
+
+	-- legenda
+	local rot = esq.base - esq.base.Position
+	local textoLegenda = "RASTRO: longe = rápido, perto = lento\n"
+	local nomes = {}
+	for _, m in ipairs(dados.membros) do
+		if MEMBROS_RASTRO[m.id] then
+			table.insert(nomes, m.nome)
+		end
+	end
+	textoLegenda = textoLegenda .. table.concat(nomes, " • ")
+	Cena3D.placa(pasta, CFrame.new((raizPrevia * CFrame.new(0, -3.4, -2.5)).Position) * rot, 6, 1, textoLegenda, Config.Cores.Placa, Config.Cores.TextoClaro, "Legenda")
+
+	print(table.concat(linhas, "\n"))
+	return dados
+end
+
+function Rastro.apagar()
+	Cena3D.apagar("Rastro")
+end
+
+Rastro.Util = Util
+return Rastro
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX0000000B"><Properties><string name="Name">Fantasma</string><ProtectedString name="Source"><![CDATA[--[[
+	Olho de Animador — 5. Fantasma (onion skin)
+
+	Mostra os quadros anteriores (AZUL) e os próximos (LARANJA) transparentes,
+	em cima do boneco de prévia. Acompanha o player.
+]]
+
+local Config = require(script.Parent.Config)
+local Util = require(script.Parent.Util)
+local Leitor = require(script.Parent.Leitor)
+local Esqueleto = require(script.Parent.Esqueleto)
+local Cena3D = require(script.Parent.Cena3D)
+local Player = require(script.Parent.Player)
+
+local Fantasma = {}
+
+local estado = { copias = {}, desligarOuvinte = nil, ctx = nil }
+
+local function atualizar(_, q)
+	local ctx = estado.ctx
+	if not ctx then
+		return
+	end
+	local fps = ctx.fps or Config.FPS
+	local total = Leitor.totalQuadros(ctx.clip, fps)
+	local raizCF = Esqueleto.raizEm(ctx.esq, Vector3.new(Config.LadoPrevia, 0, 0))
+	for _, f in ipairs(estado.copias) do
+		local alvo = q + f.deslocamento
+		local visivel = alvo >= 0 and alvo <= total
+		if visivel then
+			local pose = Leitor.poseEm(ctx.clip, Util.tempo(alvo, fps))
+			Esqueleto.posar(f.copia, ctx.esq, pose, raizCF)
+			Esqueleto.colorir(f.copia, nil, f.transparencia)
+		else
+			Esqueleto.colorir(f.copia, nil, 1)
+		end
+	end
+end
+
+--[[
+	antes: quantos quadros anteriores; depois: quantos próximos;
+	passo: de quantos em quantos quadros (padrão 2)
+]]
+function Fantasma.ligar(ctx, antes, depois, passo)
+	Fantasma.desligar()
+	antes = math.clamp(math.floor(antes or 2), 0, 6)
+	depois = math.clamp(math.floor(depois or 2), 0, 6)
+	passo = math.max(1, math.floor(passo or 2))
+	if not Player.ativo() or Player.contexto() ~= ctx then
+		Player.iniciar(ctx)
+	end
+	estado.ctx = ctx
+	local pasta = Cena3D.pasta("Fantasmas")
+	local function criar(deslocamento, cor, indice, quantos)
+		local copia = Esqueleto.copiaEstatica(ctx.esq, pasta, string.format("Fantasma_%+d", deslocamento))
+		-- mais perto do quadro atual = menos transparente
+		local transparencia = 0.55 + 0.35 * ((indice - 1) / math.max(1, quantos))
+		Esqueleto.colorir(copia, cor, transparencia)
+		table.insert(estado.copias, { copia = copia, deslocamento = deslocamento, transparencia = transparencia })
+	end
+	for i = 1, antes do
+		criar(-i * passo, Config.Cores.Anterior, i, antes)
+	end
+	for i = 1, depois do
+		criar(i * passo, Config.Cores.Proximo, i, depois)
+	end
+	estado.desligarOuvinte = Player.aoMudar(atualizar)
+	atualizar(Player.tempo(), Player.quadro())
+	print(string.format("[Olho de Animador] Fantasma ligado: %d antes (azul), %d depois (laranja), a cada %d quadro(s)", antes, depois, passo))
+end
+
+function Fantasma.ligado()
+	return #estado.copias > 0
+end
+
+function Fantasma.desligar()
+	if estado.desligarOuvinte then
+		estado.desligarOuvinte()
+		estado.desligarOuvinte = nil
+	end
+	for _, f in ipairs(estado.copias) do
+		f.copia.modelo:Destroy()
+	end
+	estado.copias = {}
+	estado.ctx = nil
+	Cena3D.apagar("Fantasmas")
+end
+
+return Fantasma
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX0000000C"><Properties><string name="Name">Velocidade</string><ProtectedString name="Source"><![CDATA[--[[
+	Olho de Animador — 6. Gráfico de velocidade
+
+	Calcula a velocidade (studs por segundo) de mãos, pés, cabeça e tronco
+	em cada quadro e acha o quadro de impacto.
+
+	Como o impacto é escolhido (nesta ordem):
+	  1. impacto marcado à mão (ctx.impactoManual)
+	  2. marcador/keyframe com nome "Impacto", "Hit", "Acerto"...
+	  3. automático: depois do pico de velocidade da mão/pé mais rápido,
+	     o primeiro quadro em que a velocidade cai para 35% do pico
+]]
+
+local Config = require(script.Parent.Config)
+local Util = require(script.Parent.Util)
+local Leitor = require(script.Parent.Leitor)
+local Esqueleto = require(script.Parent.Esqueleto)
+local Cena3D = require(script.Parent.Cena3D)
+
+local Velocidade = {}
+
+-- Posições de cada membro em cada quadro (q = 0..n)
+function Velocidade.amostrar(ctx)
+	local fps = ctx.fps or Config.FPS
+	local n = Leitor.totalQuadros(ctx.clip, fps)
+	local pos = {}
+	local mundos = {}
+	for _, m in ipairs(Config.Membros) do
+		pos[m.id] = {}
+	end
+	for q = 0, n do
+		local t = math.min(Util.tempo(q, fps), ctx.clip.duracao)
+		local mundo = Esqueleto.mundo(ctx.esq, Leitor.poseEm(ctx.clip, t), ctx.esq.raizCF)
+		mundos[q + 1] = mundo
+		local pontos = Esqueleto.pontos(ctx.esq, mundo)
+		for _, m in ipairs(Config.Membros) do
+			pos[m.id][q + 1] = pontos[m.id]
+		end
+	end
+	return { fps = fps, n = n, pos = pos, mundos = mundos }
+end
+
+local function velocidades(lista, fps)
+	local v = {}
+	local n = #lista
+	for i = 1, n do
+		local a = lista[math.max(1, i - 1)]
+		local b = lista[math.min(n, i + 1)]
+		local dq = math.min(n, i + 1) - math.max(1, i - 1)
+		if a and b and dq > 0 then
+			v[i] = (b - a).Magnitude / (dq / fps)
+		else
+			v[i] = 0
+		end
+	end
+	return v
+end
+
+local function impactoPorMarcador(clip, fps)
+	for _, m in ipairs(clip.marcadores) do
+		local nome = string.lower(m.nome .. " " .. tostring(m.valor or ""))
+		for _, chave in ipairs(Config.MarcadoresImpacto) do
+			if string.find(nome, chave, 1, true) then
+				return Util.quadro(m.tempo, fps), m.nome
+			end
+		end
+	end
+	return nil
+end
+
+function Velocidade.calcular(ctx, amostra)
+	amostra = amostra or Velocidade.amostrar(ctx)
+	local fps = amostra.fps
+	local dados = {
+		nome = ctx.clip.nome,
+		fps = fps,
+		n = amostra.n,
+		membros = {},
+		amostra = amostra,
+	}
+	local principal, picoPrincipal, quadroPico = nil, -1, 0
+	for _, m in ipairs(Config.Membros) do
+		local lista = amostra.pos[m.id]
+		if lista and lista[1] then
+			local vel = velocidades(lista, fps)
+			local maior, qMaior = 0, 0
+			for i, v in ipairs(vel) do
+				if v > maior then
+					maior, qMaior = v, i - 1
+				end
+			end
+			local membro = { id = m.id, nome = m.nome, cor = m.cor, vel = vel, max = maior, quadroMax = qMaior, pos = lista }
+			table.insert(dados.membros, membro)
+			if m.id ~= "Cabeca" and m.id ~= "Tronco" and maior > picoPrincipal then
+				principal, picoPrincipal, quadroPico = membro, maior, qMaior
+			end
+		end
+	end
+	dados.principal = principal
+	dados.pico = quadroPico
+
+	-- quadro de impacto
+	local impacto, fonte
+	if ctx.impactoManual then
+		impacto, fonte = Util.clamp(ctx.impactoManual, 0, amostra.n), "marcado à mão"
+	else
+		local qm, nomeM = impactoPorMarcador(ctx.clip, fps)
+		if qm then
+			impacto, fonte = qm, "marcador \"" .. nomeM .. "\""
+		elseif principal and picoPrincipal >= Config.Limites.MovendoMinimo then
+			-- se a velocidade fica no máximo por vários quadros (golpe linear),
+			-- começa a procurar no fim desse "platô"
+			local fimPico = quadroPico
+			while fimPico < amostra.n and principal.vel[fimPico + 2] >= picoPrincipal * 0.9 do
+				fimPico = fimPico + 1
+			end
+			impacto = fimPico
+			local limite = picoPrincipal * Config.Limites.FimImpacto
+			local janela = math.floor(Config.Limites.JanelaImpacto * fps)
+			for q = fimPico + 1, math.min(amostra.n, fimPico + janela) do
+				if principal.vel[q + 1] < limite then
+					impacto = q
+					break
+				end
+			end
+			fonte = "automático (velocidade da " .. string.lower(principal.nome) .. ")"
+		else
+			impacto, fonte = nil, "sem movimento forte"
+		end
+	end
+	dados.impacto = impacto
+	dados.fonteImpacto = fonte
+	return dados
+end
+
+-- Membro pelo id
+function Velocidade.membro(dados, id)
+	for _, m in ipairs(dados.membros) do
+		if m.id == id then
+			return m
+		end
+	end
+	return nil
+end
+
+---------------------------------------------------------------------------
+-- Gráfico 3D (placa atrás e acima do boneco de prévia)
+---------------------------------------------------------------------------
+function Velocidade.grafico3D(ctx, dados)
+	dados = dados or Velocidade.calcular(ctx)
+	Cena3D.apagar("Grafico")
+	local pasta = Cena3D.pasta("Grafico")
+	local esq = ctx.esq
+	local rot = esq.base - esq.base.Position
+	local W, H = 16, 7
+	local centro = Esqueleto.raizEm(esq, Vector3.new(Config.LadoPrevia + 3.5, 8, 6)).Position
+	local placa = Cena3D.peca(pasta, {
+		Name = "GraficoVelocidade",
+		Material = Enum.Material.SmoothPlastic,
+		Color = Color3.fromRGB(18, 18, 22),
+		Size = Vector3.new(W, H, 0.05),
+		CFrame = CFrame.new(centro) * rot,
+	})
+	Cena3D.superficies(placa, function(sg)
+		Cena3D.desenharGrafico(sg, dados, W * 40, H * 40, 14)
+	end)
+	print(Velocidade.texto(dados))
+	return placa, dados
+end
+
+function Velocidade.texto(dados)
+	local linhas = { string.format("[Olho de Animador] Velocidade — %s (impacto: %s, %s)", dados.nome, dados.impacto and ("Q" .. dados.impacto) or "-", dados.fonteImpacto or "") }
+	for _, m in ipairs(dados.membros) do
+		local noImpacto = dados.impacto and m.vel[dados.impacto + 1] or 0
+		table.insert(linhas, string.format("  %s máx %6.1f studs/s no Q%-4d | no impacto %6.1f", Util.pad(m.nome, 13), m.max, m.quadroMax, noImpacto))
+	end
+	return table.concat(linhas, "\n")
+end
+
+return Velocidade
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX0000000D"><Properties><string name="Name">Comparar</string><ProtectedString name="Source"><![CDATA[--[[
+	Olho de Animador — 7. Comparar
+
+	Mostra duas animações lado a lado, alinhadas pelo quadro de impacto:
+	  A = animação atual (no boneco do player, à sua esquerda olhando o rig de frente)
+	  B = outra animação (ainda mais à esquerda)
+	O player comanda as duas. Imprime uma tabela comparando as fases.
+]]
+
+local Config = require(script.Parent.Config)
+local Util = require(script.Parent.Util)
+local Leitor = require(script.Parent.Leitor)
+local Esqueleto = require(script.Parent.Esqueleto)
+local Cena3D = require(script.Parent.Cena3D)
+local Player = require(script.Parent.Player)
+local Velocidade = require(script.Parent.Velocidade)
+local Relatorio = require(script.Parent.Relatorio)
+
+local Comparar = {}
+
+local estado = { copia = nil, placa = nil, desligar = nil, ctxB = nil, delta = 0 }
+
+local function atualizar(tA)
+	local ctxB = estado.ctxB
+	if not ctxB or not estado.copia then
+		return
+	end
+	local tB = Util.clamp(tA + estado.delta, 0, ctxB.clip.duracao)
+	local raizCF = Esqueleto.raizEm(ctxB.esq, Vector3.new(Config.LadoComparar, 0, 0))
+	local mundo = Esqueleto.posar(estado.copia, ctxB.esq, Leitor.poseEm(ctxB.clip, tB), raizCF)
+	if estado.placa then
+		local rot = ctxB.esq.base - ctxB.esq.base.Position
+		local topo = Esqueleto.topo(mundo, ctxB.esq)
+		estado.placa.CFrame = CFrame.new(raizCF.Position.X, topo + 1.2, raizCF.Position.Z) * rot
+		Cena3D.mudarTexto(estado.placa, string.format("B: %s\nQ%d  %.3fs", ctxB.clip.nome, Util.quadro(tB, ctxB.fps), tB))
+	end
+end
+
+--[[
+	ctxA: contexto atual; animB: KeyframeSequence/CurveAnimation (usa o mesmo rig)
+]]
+function Comparar.iniciar(ctxA, animB)
+	Comparar.parar()
+	local clipB = Leitor.carregar(animB)
+	local ctxB = { rig = ctxA.rig, esq = ctxA.esq, clip = clipB, fps = ctxA.fps }
+	local dadosA = Velocidade.calcular(ctxA)
+	local dadosB = Velocidade.calcular(ctxB)
+	local impA = dadosA.impacto or 0
+	local impB = dadosB.impacto or 0
+	local fps = ctxA.fps or Config.FPS
+	estado.delta = (impB - impA) / fps
+	estado.ctxB = ctxB
+
+	if not Player.ativo() or Player.contexto() ~= ctxA then
+		Player.iniciar(ctxA)
+	end
+	local pasta = Cena3D.pasta("Comparar")
+	estado.copia = Esqueleto.copiaEstatica(ctxA.esq, pasta, "Comparar_B_" .. clipB.nome)
+	Esqueleto.colorir(estado.copia, Color3.fromRGB(120, 200, 255))
+	estado.placa = Cena3D.placa(pasta, CFrame.new(), 5, 1.4, "", Color3.fromRGB(20, 60, 90), Config.Cores.TextoClaro, "PlacaB")
+	estado.desligar = Player.aoMudar(atualizar)
+	-- vai para o impacto: as duas poses de impacto aparecem juntas
+	Player.irPara(impA)
+	atualizar(Player.tempo())
+
+	-- tabela no Output
+	local rA = Relatorio.analisar(ctxA, dadosA)
+	local rB = Relatorio.analisar(ctxB, dadosB)
+	local function linhaTabela(rotulo, a, b)
+		return Util.pad(rotulo, 22) .. " " .. Util.pad(a, 12) .. " " .. b
+	end
+	local function fase(r, campo)
+		return r.fases and string.format("%.3fs", r.fases[campo]) or "-"
+	end
+	local linhas = {
+		"========== OLHO DE ANIMADOR — COMPARAÇÃO ==========",
+		string.format("A: %s   |   B: %s", rA.nome, rB.nome),
+		string.format("Alinhadas pelo impacto: A Q%d  ↔  B Q%d", impA, impB),
+		Util.pad("", 22) .. " " .. Util.pad("A", 12) .. " B",
+		linhaTabela("Duração", string.format("%.3fs", rA.duracao), string.format("%.3fs", rB.duracao)),
+		linhaTabela("Preparação", fase(rA, "preparacao"), fase(rB, "preparacao")),
+		linhaTabela("Golpe", fase(rA, "golpe"), fase(rB, "golpe")),
+		linhaTabela("Volta", fase(rA, "volta"), fase(rB, "volta")),
+		linhaTabela("Pausa no impacto", rA.fases and (rA.fases.pausaImpacto .. " q") or "-", rB.fases and (rB.fases.pausaImpacto .. " q") or "-"),
+		"Velocidade máxima (studs/s):",
+	}
+	for _, m in ipairs(dadosA.membros) do
+		local mb = Velocidade.membro(dadosB, m.id)
+		table.insert(linhas, linhaTabela("  " .. m.nome, string.format("%.1f", m.max), mb and string.format("%.1f", mb.max) or "-"))
+	end
+	table.insert(linhas, string.format("Avisos: A = %d, B = %d (gere o relatório de cada uma para ver os detalhes)", #rA.avisos, #rB.avisos))
+	table.insert(linhas, "===================================================")
+	local texto = table.concat(linhas, "\n")
+	print(texto)
+	return { delta = estado.delta, impactoA = impA, impactoB = impB, texto = texto }
+end
+
+function Comparar.ativo()
+	return estado.copia ~= nil
+end
+
+function Comparar.parar()
+	if estado.desligar then
+		estado.desligar()
+		estado.desligar = nil
+	end
+	if estado.copia then
+		estado.copia.modelo:Destroy()
+	end
+	if estado.placa then
+		estado.placa:Destroy()
+	end
+	estado.copia, estado.placa, estado.ctxB = nil, nil, nil
+	Cena3D.apagar("Comparar")
+end
+
+return Comparar
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX0000000E"><Properties><string name="Name">Relatorio</string><ProtectedString name="Source"><![CDATA[--[[
+	Olho de Animador — 8. Relatório em texto (Output)
+
+	• Tempo de preparação, golpe e volta
+	• Velocidade máxima de cada membro
+	• Quadros parados
+	• Avisos:
+	    velocidade quase constante, falta de preparação, falta de pausa no
+	    impacto, todos os membros parando no mesmo quadro, pé escorregando no
+	    chão, membro atravessando o torso
+
+	Também cria uma placa 3D curta com os avisos (para a IA ver nos prints).
+]]
+
+local Config = require(script.Parent.Config)
+local Util = require(script.Parent.Util)
+local Leitor = require(script.Parent.Leitor)
+local Esqueleto = require(script.Parent.Esqueleto)
+local Cena3D = require(script.Parent.Cena3D)
+local Velocidade = require(script.Parent.Velocidade)
+
+local Relatorio = {}
+
+local L = Config.Limites
+
+---------------------------------------------------------------------------
+-- Fases do golpe
+---------------------------------------------------------------------------
+local function fases(dados)
+	local m = dados.principal
+	local n = dados.n
+	if not m or not dados.impacto then
+		return nil
+	end
+	local pico = dados.pico
+	local limite = m.max * L.InicioGolpe
+	local inicio = pico
+	while inicio > 0 and m.vel[inicio] >= limite do -- vel[inicio] = quadro inicio-1
+		inicio = inicio - 1
+	end
+	local impacto = math.max(dados.impacto, inicio)
+	return {
+		inicioGolpe = inicio,
+		impacto = impacto,
+		fim = n,
+		preparacao = inicio / dados.fps,
+		golpe = (impacto - inicio) / dados.fps,
+		volta = (n - impacto) / dados.fps,
+	}
+end
+Relatorio.fases = fases
+
+---------------------------------------------------------------------------
+-- Análise completa (retorna uma tabela; não imprime)
+---------------------------------------------------------------------------
+function Relatorio.analisar(ctx, dados)
+	dados = dados or Velocidade.calcular(ctx)
+	local amostra = dados.amostra
+	local fps, n = dados.fps, dados.n
+	local esq = ctx.esq
+	local avisos = {}
+	local function avisar(texto)
+		table.insert(avisos, texto)
+	end
+
+	local f = fases(dados)
+
+	-- quadros parados (todos os membros quase sem movimento)
+	local parados = {}
+	for q = 0, n do
+		local todos = true
+		for _, m in ipairs(dados.membros) do
+			if m.vel[q + 1] > L.Parado then
+				todos = false
+				break
+			end
+		end
+		if todos then
+			table.insert(parados, q)
+		end
+	end
+
+	if not f then
+		avisar("Nenhum movimento forte de mão ou pé encontrado: não deu para achar o golpe/impacto.")
+	else
+		local m = dados.principal
+		-- 1. velocidade quase constante
+		-- só os quadros do meio do golpe (sem o começo e sem o quadro do impacto)
+		local de, ate = f.inicioGolpe + 2, f.impacto
+		if ate - de + 1 >= 3 then
+			local media = Util.media(m.vel, de, ate)
+			local variacao = media > 0 and Util.desvio(m.vel, de, ate) / media or 0
+			if variacao < L.VariacaoConstante then
+				avisar(string.format("Velocidade quase constante no golpe da %s (variação %.0f%%): parece linear, sem aceleração. Experimente a curva \"Entrada\" ou \"Segura e estala\".", string.lower(m.nome), variacao * 100))
+			end
+		end
+		for _, outro in ipairs(dados.membros) do
+			if outro ~= m and outro.max >= L.MovendoMinimo then
+				local movendo = {}
+				for i, v in ipairs(outro.vel) do
+					if v > L.Parado then
+						table.insert(movendo, v)
+					end
+				end
+				if #movendo >= 6 then
+					local media = Util.media(movendo)
+					if media > 0 and Util.desvio(movendo) / media < L.VariacaoConstante * 0.75 then
+						avisar(string.format("%s se move com velocidade quase constante (robótico).", outro.nome))
+					end
+				end
+			end
+		end
+
+		-- 2. falta de preparação
+		local direcaoGolpe = m.pos[f.impacto + 1] - m.pos[f.inicioGolpe + 1]
+		local recuo = 0
+		if direcaoGolpe.Magnitude > 1e-3 then
+			local d = direcaoGolpe.Unit
+			for q = 0, f.inicioGolpe do
+				local desloc = (m.pos[q + 1] - m.pos[f.inicioGolpe + 1]):Dot(d)
+				-- posição antes do golpe que está "à frente" = o membro recuou até o início do golpe
+				recuo = math.max(recuo, desloc)
+			end
+		end
+		f.recuo = recuo
+		if f.preparacao < L.PreparacaoMinima then
+			avisar(string.format("Falta de preparação: só %.2fs antes do golpe (Q0–Q%d). Recue o membro uns quadros antes de golpear.", f.preparacao, f.inicioGolpe))
+		elseif recuo < 0.1 then
+			avisar(string.format("Falta de preparação: a %s não recua antes do golpe (antecipação). Puxe para trás antes de ir para a frente.", string.lower(m.nome)))
+		end
+
+		-- 3. falta de pausa no impacto
+		local janela = math.floor(L.PausaImpactoJanela * fps)
+		local quaseParado = 0
+		for q = f.impacto, math.min(n, f.impacto + janela) do
+			if m.vel[q + 1] < m.max * L.PausaImpactoFracao then
+				quaseParado = quaseParado + 1
+			end
+		end
+		f.pausaImpacto = quaseParado
+		if quaseParado < L.PausaImpactoQuadros then
+			avisar(string.format("Falta de pausa no impacto: só %d quadro(s) quase parado(s) depois do Q%d. Segure a pose do impacto 2 a 4 quadros.", quaseParado, f.impacto))
+		end
+
+		-- 4. todos os membros parando no mesmo quadro
+		local paradas = {}
+		for _, outro in ipairs(dados.membros) do
+			if outro.max >= L.MovendoMinimo then
+				local q = nil
+				for i = outro.quadroMax + 1, n do
+					if outro.vel[i + 1] < outro.max * 0.15 then
+						q = i
+						break
+					end
+				end
+				if q then
+					table.insert(paradas, { nome = outro.nome, q = q })
+				end
+			end
+		end
+		if #paradas >= 3 then
+			local menor, maior = math.huge, -math.huge
+			for _, p in ipairs(paradas) do
+				menor = math.min(menor, p.q)
+				maior = math.max(maior, p.q)
+			end
+			if maior - menor <= L.ParadaMesmoQuadro then
+				avisar(string.format("Todos os membros param juntos (Q%d–Q%d): falta sobreposição. Deixe braços/cabeça pararem 1 a 3 quadros depois do corpo.", menor, maior))
+			end
+		end
+		f.paradas = paradas
+	end
+
+	-- 5. pé escorregando no chão
+	local escorregando = { D = {}, E = {} }
+	local chao = math.huge
+	local solas = { D = {}, E = {} }
+	for q = 0, n do
+		local mundo = amostra.mundos[q + 1]
+		for _, lado in ipairs({ "D", "E" }) do
+			local p = Esqueleto.solaDoPe(esq, mundo, lado)
+			solas[lado][q + 1] = p
+			if p then
+				chao = math.min(chao, p.Y)
+			end
+		end
+	end
+	if chao < math.huge then
+		for _, lado in ipairs({ "D", "E" }) do
+			local lista = solas[lado]
+			for q = 0, n do
+				local p = lista[q + 1]
+				local a, b = lista[math.max(1, q)], lista[math.min(n + 1, q + 2)]
+				if p and a and b and p.Y <= chao + L.PeChao then
+					local dq = math.min(n + 1, q + 2) - math.max(1, q)
+					local horizontal = Vector3.new(b.X - a.X, 0, b.Z - a.Z).Magnitude / math.max(dq, 1) * fps
+					if horizontal > L.PeEscorrega then
+						table.insert(escorregando[lado], q)
+					end
+				end
+			end
+		end
+		for _, lado in ipairs({ "D", "E" }) do
+			if #escorregando[lado] > 0 then
+				avisar(string.format("Pé %s escorregando no chão em %s.", lado == "D" and "direito" or "esquerdo", Util.intervalos(escorregando[lado])))
+			end
+		end
+	end
+
+	-- 6. membro atravessando o torso
+	local atravessando = {}
+	local membrosTeste, torsos
+	if esq.tipo == "R15" then
+		membrosTeste = { "RightHand", "RightLowerArm", "LeftHand", "LeftLowerArm", "RightFoot", "RightLowerLeg", "LeftFoot", "LeftLowerLeg" }
+		torsos = { "UpperTorso", "LowerTorso" }
+	else
+		membrosTeste = { "Right Arm", "Left Arm", "Right Leg", "Left Leg" }
+		torsos = { "Torso" }
+	end
+	for q = 0, n do
+		local mundo = amostra.mundos[q + 1]
+		for _, nomeMembro in ipairs(membrosTeste) do
+			local cf = mundo[nomeMembro]
+			local tam = esq.tamanhos[nomeMembro]
+			if cf and tam then
+				local pontos
+				if esq.tipo == "R15" then
+					pontos = { cf.Position }
+				else
+					pontos = { (cf * CFrame.new(0, -tam.Y * 0.2, 0)).Position, (cf * CFrame.new(0, -tam.Y * 0.45, 0)).Position }
+				end
+				for _, nomeTorso in ipairs(torsos) do
+					local tcf, ttam = mundo[nomeTorso], esq.tamanhos[nomeTorso]
+					if tcf and ttam then
+						local meia = ttam / 2 * L.TorsoMargem
+						for _, p in ipairs(pontos) do
+							local l = tcf:PointToObjectSpace(p)
+							if math.abs(l.X) < meia.X and math.abs(l.Y) < meia.Y and math.abs(l.Z) < meia.Z then
+								atravessando[nomeMembro] = atravessando[nomeMembro] or {}
+								local lista = atravessando[nomeMembro]
+								if lista[#lista] ~= q then
+									table.insert(lista, q)
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	for nomeMembro, lista in pairs(atravessando) do
+		avisar(string.format("%s atravessa o torso em %s.", nomeMembro, Util.intervalos(lista)))
+	end
+
+	return {
+		nome = ctx.clip.nome,
+		tipo = ctx.clip.tipo,
+		duracao = ctx.clip.duracao,
+		fps = fps,
+		quadros = n,
+		keyframes = #ctx.clip.chaves,
+		rig = esq.tipo,
+		principal = dados.principal and dados.principal.nome or nil,
+		impacto = dados.impacto,
+		fonteImpacto = dados.fonteImpacto,
+		fases = f,
+		membros = dados.membros,
+		parados = parados,
+		escorregando = escorregando,
+		atravessando = atravessando,
+		avisos = avisos,
+		curvas = #ctx.clip.curvas,
+	}
+end
+
+---------------------------------------------------------------------------
+-- Texto
+---------------------------------------------------------------------------
+function Relatorio.texto(r)
+	local L2 = {}
+	local function add(s)
+		table.insert(L2, s)
+	end
+	add("========== OLHO DE ANIMADOR — RELATÓRIO ==========")
+	add(string.format("Animação: %s (%s, rig %s)%s", r.nome, r.tipo, r.rig, r.curvas > 0 and (" — com " .. r.curvas .. " ajuste(s) de curva") or ""))
+	add(string.format("Duração: %.3fs | %d quadros @%dfps | %d keyframes", r.duracao, r.quadros, r.fps, r.keyframes))
+	if r.impacto then
+		add(string.format("Impacto: Q%d (%.3fs) — %s", r.impacto, r.impacto / r.fps, r.fonteImpacto or ""))
+	else
+		add("Impacto: não encontrado (" .. tostring(r.fonteImpacto) .. ")")
+	end
+	if r.principal then
+		add("Membro principal do golpe: " .. r.principal)
+	end
+	local f = r.fases
+	if f then
+		add(string.format("Preparação: %.3fs (Q0–Q%d)", f.preparacao, f.inicioGolpe))
+		add(string.format("Golpe:      %.3fs (Q%d–Q%d)", f.golpe, f.inicioGolpe, f.impacto))
+		add(string.format("Volta:      %.3fs (Q%d–Q%d)", f.volta, f.impacto, f.fim))
+		if f.pausaImpacto then
+			add(string.format("Pausa no impacto: %d quadro(s) quase parado(s)", f.pausaImpacto))
+		end
+	end
+	add("Velocidade máxima (studs/s):")
+	for _, m in ipairs(r.membros) do
+		add(string.format("  %s %6.1f no Q%d", Util.pad(m.nome, 13), m.max, m.quadroMax))
+	end
+	add("Quadros parados (todos os membros): " .. Util.intervalos(r.parados))
+	if #r.avisos == 0 then
+		add("AVISOS: nenhum. Tudo certo!")
+	else
+		add(string.format("AVISOS (%d):", #r.avisos))
+		for i, a in ipairs(r.avisos) do
+			add(string.format("  %d. %s", i, a))
+		end
+	end
+	add("==================================================")
+	return table.concat(L2, "\n")
+end
+
+-- Gera, imprime no Output e mostra a placa 3D
+function Relatorio.gerar(ctx, dados)
+	local r = Relatorio.analisar(ctx, dados)
+	local texto = Relatorio.texto(r)
+	print(texto)
+
+	Cena3D.apagar("Relatorio")
+	local pasta = Cena3D.pasta("Relatorio")
+	local esq = ctx.esq
+	local rot = esq.base - esq.base.Position
+	local resumo = {}
+	table.insert(resumo, "RELATÓRIO: " .. r.nome)
+	if r.fases then
+		table.insert(resumo, string.format("Prep %.2fs | Golpe %.2fs | Volta %.2fs | Impacto Q%d", r.fases.preparacao, r.fases.golpe, r.fases.volta, r.fases.impacto))
+	end
+	if #r.avisos == 0 then
+		table.insert(resumo, "Sem avisos")
+	else
+		for i, a in ipairs(r.avisos) do
+			if i > 6 then
+				table.insert(resumo, string.format("... +%d aviso(s) no Output", #r.avisos - 6))
+				break
+			end
+			table.insert(resumo, "! " .. a)
+		end
+	end
+	-- altura da placa: conta as linhas já quebradas (letra de 16 px, placa de 16 studs)
+	local porLinha = math.floor((16 * 40 - 8) / (16 * 0.55))
+	local linhasQuebradas = 0
+	for _, linha in ipairs(resumo) do
+		linhasQuebradas = linhasQuebradas + math.max(1, math.ceil((utf8.len(linha) or #linha) / porLinha))
+	end
+	local altura = linhasQuebradas * 16 * 1.25 / 40 + 0.4
+	local centro = Esqueleto.raizEm(esq, Vector3.new(Config.LadoPrevia + 3.5, 12 + altura / 2, 6)).Position
+	local placa = Cena3D.placa(pasta, CFrame.new(centro) * rot, 16, altura, table.concat(resumo, "\n"), Color3.fromRGB(40, 20, 20), Config.Cores.TextoClaro, "PlacaRelatorio")
+	for _, sg in ipairs(placa:GetChildren()) do
+		local label = sg:FindFirstChild("Texto", true)
+		if label then
+			label.TextXAlignment = Enum.TextXAlignment.Left
+			label.TextSize = 16
+		end
+	end
+	return r, texto
+end
+
+Relatorio.Leitor = Leitor
+return Relatorio
+]]></ProtectedString></Properties></Item></Item></Item></roblox>
